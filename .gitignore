@@ -1,0 +1,30 @@
+# Generated ISMS documents
+outputs/
+reports/
+evidence/
+logs/
+temp/
+
+# Generated mappings and analysis
+config/template_mapping.json
+docs/template-analysis.md
+
+# Confidential configuration
+.env
+.env.*
+!.env.example
+secrets/
+credentials/
+
+# Excel temporary files
+~$*.xlsx
+*.tmp
+
+# Generated workbooks
+*_ISMS.xlsx
+*_ISMS_*.xlsx
+
+# Local environment
+.venv/
+__pycache__/
+*.pyc
