@@ -8,8 +8,8 @@ agent: agent
 
 ## Objective
 
-Analyze SpecsViewer.xlsx and create a reusable
-template mapping for automated ISMS generation.
+Analyze the local SpecsViewer.xlsx and its XML inventory, then create a reusable
+template mapping for automated ISMS generation. Keep the mapping and report local.
 
 ## Execution Rules
 
@@ -21,6 +21,11 @@ template mapping for automated ISMS generation.
 - Report unavailable tools as blockers.
 
 ## Phase 1: Workbook Discovery
+
+Read `outputs/template-analysis.xml` as a starting inventory, then verify every
+worksheet and candidate against the actual workbook in Excel. The XML records
+blank cells as well as populated cells, but it does not determine which blank
+cells are intended inputs.
 
 Identify:
 
@@ -35,6 +40,7 @@ Identify:
 - Embedded images and objects
 - Protected worksheets
 - Data validation rules
+- Blank cells and possible input cells
 
 ## Phase 2: Field Identification
 
@@ -87,36 +93,39 @@ Never infer compliance without verified evidence.
 
 ## Phase 5: Generate Mapping
 
-Create the following files:
+Create `config/template_mapping.json` with `schemaVersion`, the SHA-256 hash of
+the original workbook as `templateSha256`, and a `fields` array. For every
+mapped field include:
 
-config/template_mapping.json
-docs/template-analysis.md
+- `id`, `sheet`, `address`, `label`, `classification`, `dataType`, `required`
+  (`true`, `false`, or `null` when unknown), `evidenceSources` (array),
+  `populationMethod`, `requiresApproval`, and `reviewStatus`
 
-For every mapped field include:
+Use actual observed sheet names and addresses. Use a single-cell address for
+each writable field and the top-left address for merged cells. Keep uncertain
+fields as `UNKNOWN` with `reviewStatus: "pending_review"`; do not infer required
+status, approval, or compliance from example values.
 
-- Field ID
-- Worksheet name
-- Cell address or range
-- Field label
-- Classification
-- Expected data type
-- Required status
-- Evidence source
-- Population method
-- Validation rules
-- Human approval requirement
+Create `docs/template-analysis.md` with sanitized structural findings, counts,
+and unresolved questions. Do not copy workbook cell values, example data, or
+confidential paths into GitHub or other external services.
 
 ## Phase 6: Validation
 
 Verify that:
 
 - Worksheet names exist.
-- Cell addresses are valid.
-- Formulas are protected.
+- Template hash matches the original workbook.
+- Cell addresses are valid single-cell targets and merged cells use anchors.
+- Duplicate writable targets, formula targets, locked cells on protected
+  worksheets, and static content declared writable are rejected.
 - Static content is preserved.
-- Merged cells are handled correctly.
 - Example data is not mistaken for actual evidence.
 - Uncertain mappings are marked for review.
+
+Validate a mapping with:
+
+`ISMS-Sentinel.Engine.exe validate-map <template-path> <mapping-path>`
 
 ## Final Output
 
@@ -131,5 +140,6 @@ Report:
 7. Validation results.
 8. Unresolved issues.
 
-Do not declare success unless the actual workbook
-has been inspected.
+Do not declare the mapping approved unless a person has reviewed all pending
+fields. Validation checks structure and workbook targets; it does not establish
+compliance or verify evidence.

@@ -2,12 +2,23 @@
 outputs/
 reports/
 evidence/
+field-values.json
+*field-values*.json
+generation-report.json
+*generation-report*.json
+validation-report.json
+validation-report.md
+workflow-state.json
+workflow-state*.json
+approval*.json
 logs/
 temp/
 
 # Generated mappings and analysis
 config/template_mapping.json
 docs/template-analysis.md
+system-evidence.json
+system-analysis.md
 
 # Confidential configuration
 .env
@@ -28,3 +39,7 @@ credentials/
 .venv/
 __pycache__/
 *.pyc
+.vs/
+bin/
+obj/
+*.user

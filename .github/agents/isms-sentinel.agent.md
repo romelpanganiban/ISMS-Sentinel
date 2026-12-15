@@ -41,6 +41,15 @@ Never overwrite the original template.
 
 ## Phase 2: System Analysis
 
+- After an explicit system-complete request and user approval of the target,
+  require the exact local project root and an output directory outside it.
+- Run `ISMS-Sentinel.Engine.exe analyze-system <project-root> <output-directory>`
+  against only that approved target. Do not infer the target from the workspace.
+- The analyzer is static and read-only: do not execute target code, follow
+  junctions or symlinks, access network resources, databases, or credentials.
+- Keep `system-evidence.json` and `system-analysis.md` local. Review skipped
+  files and coverage limitations; findings are indicators, not compliance
+  conclusions.
 - Analyze project structure.
 - Identify programming languages and frameworks.
 - Analyze system architecture.
@@ -66,20 +75,23 @@ Never overwrite the original template.
 
 ## Phase 5: Document Generation
 
-- Create a copy of the original template.
-- Populate fields using verified evidence.
-- Preserve the original formatting.
-- Use approved local Excel processing tools.
-- Save the generated ISMS separately.
+Prepare a local field-values JSON from the approved mapping and verified
+system evidence. Use the `generate-isms` command only after mapping review.
+Unknown, manual, and approval-required fields remain pending. Never claim
+compliance or approval automatically. Report the draft and generation report
+for human review.
+
+After a draft is generated, run `validate-isms` with the original template,
+mapping, evidence, field-values, draft workbook, generation report and a
+separate output directory. Present only `READY_FOR_HUMAN_REVIEW`,
+`NEEDS_REVIEW`, or `INVALID` results. Never convert validation into
+certification or approval, and request human review before any ISMS sign-off.
 
 ## Phase 6: Validation
 
-- Verify populated information.
-- Validate workbook structure.
-- Check formulas and formatting.
-- Identify missing requirements.
-- Retry correctable errors.
-- Report unresolved issues.
+- Review analyzer coverage, skipped paths, and unknown findings.
+- Report unresolved evidence gaps and human approval requirements.
+- Do not claim workbook or ISMS validation before workbook generation exists.
 
 # Security Rules
 
@@ -108,13 +120,29 @@ blocker instead of pretending the task succeeded.
 System development completion does not prove
 ISMS compliance.
 
+## Step 9 Workflow Integration
+
+Use the workflow coordinator for end-to-end runs. Start it only after the
+approved project root, trusted template, mapping and output directory are
+confirmed. The workflow analyzes the system, validates the mapping and evidence,
+prepares a local checkpoint, and stops at human approval.
+
+Commands:
+
+- `workflow-start <project-root> <template> <mapping> <field-values> <output-directory> [approval-file]`
+- `workflow-status <state-file>`
+- `workflow-resume <state-file> <approval-file>`
+
+Treat approval files as scoped approval for proposed values only. Resume
+requires current artifact hashes to match the recorded hashes. Never change
+proposed values or renew approval implicitly.
+
 # Final Output
 
 Provide:
 
 1. System analysis summary.
-2. Generated ISMS file location.
-3. Evidence collection summary.
-4. Validation results.
-5. Missing information.
-6. Items requiring human approval.
+2. Local evidence and analysis report locations.
+3. Coverage and skipped-file summary.
+4. Unknowns and missing evidence.
+5. Items requiring human review or approval.
