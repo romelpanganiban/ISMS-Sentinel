@@ -71,15 +71,22 @@ namespace ISMS_Sentinel.Engine
 
             if (args.Length > 0 && string.Equals(args[0], "generate-isms", StringComparison.OrdinalIgnoreCase))
             {
-                if (args.Length != 6)
+                if (args.Length != 8)
                 {
-                    Console.Error.WriteLine("Usage: ISMS-Sentinel.Engine.exe generate-isms <template> <mapping> <evidence> <field-values> <output-directory>");
+                    Console.Error.WriteLine("Status: FAILED - Generation requires workflow state and explicit approval.");
+                    Console.Error.WriteLine("Usage: ISMS-Sentinel.Engine.exe generate-isms <template> <mapping> <evidence> <field-values> <state-file> <approval-file> <output-directory>");
                     return 2;
                 }
 
                 try
                 {
-                    return IsmsDocumentGenerator.Run(args[1], args[2], args[3], args[4], args[5]);
+                    if (!AgenticWorkflow.ValidateDirectGeneration(args[5], args[6],
+                        args[1], args[2], args[3], args[4]))
+                    {
+                        Console.Error.WriteLine("Status: FAILED - APPROVAL_REQUIRED or approval state is stale.");
+                        return 1;
+                    }
+                    return IsmsDocumentGenerator.Run(args[1], args[2], args[3], args[4], args[7]);
                 }
                 catch (Exception ex)
                 {
@@ -109,14 +116,34 @@ namespace ISMS_Sentinel.Engine
 
             if (args.Length > 0 && string.Equals(args[0], "workflow-start", StringComparison.OrdinalIgnoreCase))
             {
-                if (args.Length < 6 || args.Length > 7)
+                if (args.Length != 5)
                 {
-                    Console.Error.WriteLine("Usage: ISMS-Sentinel.Engine.exe workflow-start <project-root> <template> <mapping> <field-values> <output-directory> [approval-file]");
+                    Console.Error.WriteLine("Usage: ISMS-Sentinel.Engine.exe workflow-start <project-root> <template> <mapping> <output-directory>");
                     return 2;
                 }
                 try
                 {
                     return AgenticWorkflow.Start(args);
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine("Status: FAILED - " + AgenticWorkflow.SanitizeFailure(ex));
+                    return 1;
+                }
+            }
+
+            if (args.Length > 0
+                && (string.Equals(args[0], "workflow-proposals", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(args[0], "workflow-prepare-proposals", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (args.Length != 3)
+                {
+                    Console.Error.WriteLine("Usage: ISMS-Sentinel.Engine.exe workflow-proposals <state-file> <proposal-file>");
+                    return 2;
+                }
+                try
+                {
+                    return AgenticWorkflow.SubmitProposals(args[1], args[2]);
                 }
                 catch (Exception ex)
                 {

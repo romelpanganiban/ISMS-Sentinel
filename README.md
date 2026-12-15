@@ -44,9 +44,10 @@ signatures or certification.
 ```text
 ISMS-Sentinel.Engine.exe analyze-system <project-root> <output-directory>
 ISMS-Sentinel.Engine.exe validate-map <template-path> <mapping-path>
-ISMS-Sentinel.Engine.exe generate-isms <template> <mapping> <evidence> <field-values> <output-directory>
+ISMS-Sentinel.Engine.exe generate-isms <template> <mapping> <evidence> <field-values> <state-file> <approval-file> <output-directory>
 ISMS-Sentinel.Engine.exe validate-isms <template> <mapping> <evidence> <field-values> <generated-workbook> <generation-report> <output-directory>
-ISMS-Sentinel.Engine.exe workflow-start <project-root> <template> <mapping> <field-values> <output-directory> [approval-file]
+ISMS-Sentinel.Engine.exe workflow-start <project-root> <template> <mapping> <output-directory>
+ISMS-Sentinel.Engine.exe workflow-proposals <state-file> <proposal-file>
 ISMS-Sentinel.Engine.exe workflow-status <state-file>
 ISMS-Sentinel.Engine.exe workflow-resume <state-file> <approval-file>
 ```
@@ -57,13 +58,16 @@ Approval is scoped to proposed values only:
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "approved": true,
+  "runId": "<workflow-run-id>",
   "scope": "PROPOSED_VALUES_ONLY",
   "templateSha256": "<SHA-256>",
   "mappingSha256": "<SHA-256>",
   "evidenceSha256": "<SHA-256>",
-  "fieldValuesSha256": "<SHA-256>"
+  "fieldValuesSha256": "<SHA-256>",
+  "approvalType": "LOCAL_APPROVAL_RECORD",
+  "approvalIdentity": "<optional local reviewer label>"
 }
 ```
 

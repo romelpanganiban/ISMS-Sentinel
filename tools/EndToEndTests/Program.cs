@@ -54,10 +54,12 @@ namespace ISMS_Sentinel.EndToEndTests
                     "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"system-name\",\"proposedValue\":\"Approved system name\",\"dataType\":\"text\",\"evidenceIds\":[\"" + evidenceId + "\"],\"reviewStatus\":\"approved\"}]}",
                     new UTF8Encoding(false));
 
-                ProcessResult gate = Run(args[0], "workflow-start", project, template, mapping, values,
+                ProcessResult gate = Run(args[0], "workflow-start", project, template, mapping,
                     Path.Combine(output, "success"));
                 Assert(gate.ExitCode == 2, "Workflow did not stop for approval.");
                 string state = FindState(Path.Combine(output, "success"));
+                ProcessResult proposals = Run(args[0], "workflow-proposals", state, values);
+                Assert(proposals.ExitCode == 2, "Workflow did not stop for approval after proposals.");
                 string approval = CreateApproval(state, root);
 
                 ProcessResult interrupted = Run(args[0], "workflow-status", state);
@@ -76,20 +78,25 @@ namespace ISMS_Sentinel.EndToEndTests
                 File.WriteAllText(missingEvidenceValues,
                     "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"system-name\",\"proposedValue\":\"Approved system name\",\"dataType\":\"text\",\"evidenceIds\":[\"EV-UNKNOWN\"],\"reviewStatus\":\"approved\"}]}",
                     new UTF8Encoding(false));
-                ProcessResult missingEvidence = Run(args[0], "workflow-start", project, template, mapping,
-                    missingEvidenceValues, Path.Combine(output, "missing-evidence"));
+                ProcessResult missingEvidenceStart = Run(args[0], "workflow-start", project, template, mapping,
+                    Path.Combine(output, "missing-evidence"));
+                Assert(missingEvidenceStart.ExitCode == 2, "Missing-evidence workflow did not reach proposal stage.");
+                string missingEvidenceState = FindState(Path.Combine(output, "missing-evidence"));
+                ProcessResult missingEvidence = Run(args[0], "workflow-proposals", missingEvidenceState, missingEvidenceValues);
                 Assert(missingEvidence.ExitCode == 1, "Missing evidence was not rejected.");
 
-                ProcessResult staleGate = Run(args[0], "workflow-start", project, template, mapping, values,
+                ProcessResult staleGate = Run(args[0], "workflow-start", project, template, mapping,
                     Path.Combine(output, "stale"));
                 Assert(staleGate.ExitCode == 2, "Stale fixture did not reach approval gate.");
                 string staleState = FindState(Path.Combine(output, "stale"));
+                ProcessResult staleProposals = Run(args[0], "workflow-proposals", staleState, values);
+                Assert(staleProposals.ExitCode == 2, "Stale fixture did not reach approval.");
                 File.AppendAllText(mapping, " ", new UTF8Encoding(false));
-                string staleApproval = CreateApproval(state, root);
+                string staleApproval = CreateApproval(staleState, root);
                 ProcessResult staleResume = Run(args[0], "workflow-resume", staleState, staleApproval);
                 Assert(staleResume.ExitCode == 1, "Stale approval was not rejected.");
 
-                ProcessResult invalidOutput = Run(args[0], "workflow-start", project, template, mapping, values,
+                ProcessResult invalidOutput = Run(args[0], "workflow-start", project, template, mapping,
                     project);
                 Assert(invalidOutput.ExitCode == 1, "Invalid output inside target was accepted.");
 
@@ -178,15 +185,18 @@ namespace ISMS_Sentinel.EndToEndTests
         private static string CreateApproval(string statePath, string root)
         {
             string json = File.ReadAllText(statePath);
+            Match runIdMatch = Regex.Match(json, "\"runId\"\\s*:\\s*\"([^\"]+)\"");
+            if (!runIdMatch.Success) throw new InvalidOperationException("Workflow run ID missing.");
+            string runId = runIdMatch.Groups[1].Value;
             string templateHash = ExtractHash(json, "template");
             string mappingHash = ExtractHash(json, "mapping");
             string evidenceHash = ExtractHash(json, "evidence");
             string fieldValuesHash = ExtractHash(json, "fieldValues");
             string approval = Path.Combine(root, "approval-" + Guid.NewGuid().ToString("N") + ".json");
             File.WriteAllText(approval,
-                "{\"schemaVersion\":1,\"approved\":true,\"scope\":\"PROPOSED_VALUES_ONLY\",\"templateSha256\":\"" + templateHash
+                "{\"schemaVersion\":2,\"approved\":true,\"runId\":\"" + runId + "\",\"scope\":\"PROPOSED_VALUES_ONLY\",\"templateSha256\":\"" + templateHash
                 + "\",\"mappingSha256\":\"" + mappingHash + "\",\"evidenceSha256\":\"" + evidenceHash
-                + "\",\"fieldValuesSha256\":\"" + fieldValuesHash + "\"}",
+                + "\",\"fieldValuesSha256\":\"" + fieldValuesHash + "\",\"approvalType\":\"LOCAL_APPROVAL_RECORD\"}",
                 new UTF8Encoding(false));
             return approval;
         }

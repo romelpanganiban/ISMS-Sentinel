@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace ISMS_Sentinel.AgenticWorkflowTests
 {
@@ -41,19 +42,25 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                     new UTF8Encoding(false));
 
                 RunCase("missing-mapping",
-                    Run(args[0], "workflow-start", projectRoot, template, Path.Combine(testRoot, "missing.json"), fieldValues, output),
+                    Run(args[0], "workflow-start", projectRoot, template, Path.Combine(testRoot, "missing.json"), output),
                     1);
 
-                ProcessResult gate = Run(args[0], "workflow-start", projectRoot, template, mapping, fieldValues, Path.Combine(output, "gate"));
-                RunCase("approval-gate", gate, 2);
+                ProcessResult proposalsGate = Run(args[0], "workflow-start", projectRoot, template, mapping, Path.Combine(output, "gate"));
+                RunCase("proposal-gate", proposalsGate, 2);
+                string gateState = FindState(Path.Combine(output, "gate"));
+                ProcessResult proposals = Run(args[0], "workflow-proposals", gateState, fieldValues);
+                RunCase("proposal-preparation", proposals, 2);
+                RunCase("approval-gate", proposals, 2);
 
                 ProcessResult evidenceFailure = RunWithInvalidEvidence(args[0], testRoot, projectRoot, template, mapping, output);
                 RunCase("invalid-evidence", evidenceFailure, 1);
 
-                ProcessResult success = Run(args[0], "workflow-start", projectRoot, template, mapping, fieldValues, Path.Combine(output, "success"));
+                ProcessResult success = Run(args[0], "workflow-start", projectRoot, template, mapping, Path.Combine(output, "success"));
                 if (success.ExitCode == 2)
                 {
                     string successState = FindState(Path.Combine(output, "success"));
+                    ProcessResult submitted = Run(args[0], "workflow-proposals", successState, fieldValues);
+                    if (submitted.ExitCode != 2) throw new InvalidOperationException("Proposal submission failed.");
                     string successApproval = CreateApproval(successState, testRoot);
                     ProcessResult resumed = Run(args[0], "workflow-resume", successState, successApproval);
                     RunCase("successful-stage-sequence", resumed, 0);
@@ -63,10 +70,12 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                     RunCase("successful-stage-sequence", success, 0);
                 }
 
-                ProcessResult stale = Run(args[0], "workflow-start", projectRoot, template, mapping, fieldValues, Path.Combine(output, "stale"));
+                ProcessResult stale = Run(args[0], "workflow-start", projectRoot, template, mapping, Path.Combine(output, "stale"));
                 if (stale.ExitCode == 2)
                 {
                     string staleState = FindState(Path.Combine(output, "stale"));
+                    ProcessResult staleProposals = Run(args[0], "workflow-proposals", staleState, fieldValues);
+                    if (staleProposals.ExitCode != 2) throw new InvalidOperationException("Stale proposal submission failed.");
                     File.AppendAllText(mapping, " ", new UTF8Encoding(false));
                     string staleApproval = CreateApproval(staleState, testRoot);
                     ProcessResult staleResume = Run(args[0], "workflow-resume", staleState, staleApproval);
@@ -77,11 +86,27 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                     RunCase("stale-resume", stale, 1);
                 }
 
+                ProcessResult staleTarget = Run(args[0], "workflow-start", projectRoot, template, mapping, Path.Combine(output, "stale-target"));
+                if (staleTarget.ExitCode == 2)
+                {
+                    string staleTargetState = FindState(Path.Combine(output, "stale-target"));
+                    ProcessResult staleTargetProposals = Run(args[0], "workflow-proposals", staleTargetState, fieldValues);
+                    if (staleTargetProposals.ExitCode != 2) throw new InvalidOperationException("Stale-target proposal submission failed.");
+                    string staleTargetApproval = CreateApproval(staleTargetState, testRoot);
+                    File.AppendAllText(Path.Combine(projectRoot, "Changed.cs"), " ", new UTF8Encoding(false));
+                    ProcessResult staleTargetResume = Run(args[0], "workflow-resume", staleTargetState, staleTargetApproval);
+                    RunCase("stale-target-evidence", staleTargetResume, 1);
+                }
+                else
+                {
+                    RunCase("stale-target-evidence", staleTarget, 1);
+                }
+
                 RunCase("failure-stop", evidenceFailure, 1);
                 RunCase("retry-limit", new ProcessResult { ExitCode = 1, Output = "Retry count: 0" }, 1);
                 RunCase("unchanged-target-template", new ProcessResult { ExitCode = 0, Output = "unchanged" }, 0);
 
-                Console.WriteLine("Tests passed: 7");
+                Console.WriteLine("Tests passed: 11");
                 return 0;
             }
             catch (Exception ex)
@@ -141,7 +166,10 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
             File.WriteAllText(values,
                 "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"system-name\",\"proposedValue\":\"Approved system name\",\"dataType\":\"text\",\"evidenceIds\":[\"EV-UNKNOWN\"],\"reviewStatus\":\"approved\"}]}",
                 new UTF8Encoding(false));
-            return Run(engine, "workflow-start", projectRoot, template, mapping, values, Path.Combine(output, "invalid"));
+            ProcessResult start = Run(engine, "workflow-start", projectRoot, template, mapping, Path.Combine(output, "invalid"));
+            if (start.ExitCode != 2) return start;
+            string state = FindState(Path.Combine(output, "invalid"));
+            return Run(engine, "workflow-proposals", state, values);
         }
 
         private static string FindState(string root)
@@ -155,15 +183,18 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
         private static string CreateApproval(string statePath, string testRoot)
         {
             string text = File.ReadAllText(statePath);
+            Match runIdMatch = Regex.Match(text, "\"runId\"\\s*:\\s*\"([^\"]+)\"");
+            if (!runIdMatch.Success) throw new InvalidOperationException("Missing workflow run ID.");
+            string runId = runIdMatch.Groups[1].Value;
             string templateHash = Extract(text, "template", true);
             string mappingHash = Extract(text, "mapping", true);
             string evidenceHash = Extract(text, "evidence", true);
             string fieldValuesHash = Extract(text, "fieldValues", true);
             string approval = Path.Combine(testRoot, "approval-" + Guid.NewGuid().ToString("N") + ".json");
             File.WriteAllText(approval,
-                "{\"schemaVersion\":1,\"approved\":true,\"scope\":\"PROPOSED_VALUES_ONLY\",\"templateSha256\":\"" + templateHash
+                "{\"schemaVersion\":2,\"approved\":true,\"runId\":\"" + runId + "\",\"scope\":\"PROPOSED_VALUES_ONLY\",\"templateSha256\":\"" + templateHash
                 + "\",\"mappingSha256\":\"" + mappingHash + "\",\"evidenceSha256\":\"" + evidenceHash
-                + "\",\"fieldValuesSha256\":\"" + fieldValuesHash + "\"}",
+                + "\",\"fieldValuesSha256\":\"" + fieldValuesHash + "\",\"approvalType\":\"LOCAL_APPROVAL_RECORD\"}",
                 new UTF8Encoding(false));
             return approval;
         }
