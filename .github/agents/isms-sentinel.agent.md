@@ -1,4 +1,3 @@
-
 ---
 name: ISMS-Sentinel
 description: Human-approved ISMS documentation and system analysis agent.

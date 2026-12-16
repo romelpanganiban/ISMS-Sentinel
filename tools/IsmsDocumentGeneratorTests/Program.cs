@@ -41,7 +41,7 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
 
                 Console.WriteLine("PASS successful draft, direct approval gate, evidence, formula/protected/review/hash rejection");
                 Console.WriteLine("PASS missing-required, preservation and original unchanged");
-                Console.WriteLine("Tests passed: 8");
+                Console.WriteLine("Tests passed: 10");
                 return 0;
             }
             catch (Exception ex)
@@ -124,10 +124,21 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
             string caseRoot = Path.Combine(testRoot, "unapproved");
             Directory.CreateDirectory(caseRoot);
             string output = Path.Combine(caseRoot, "output");
+            string mapping = Path.Combine(caseRoot, "mapping.json");
+            string evidence = Path.Combine(caseRoot, "evidence.json");
+            string values = Path.Combine(caseRoot, "field-values.json");
+            string state = Path.Combine(caseRoot, "workflow-state.json");
+            string approval = Path.Combine(caseRoot, "approval.json");
+            File.WriteAllText(mapping, "{}", new UTF8Encoding(false));
+            File.WriteAllText(evidence, "{}", new UTF8Encoding(false));
+            File.WriteAllText(values, "{}", new UTF8Encoding(false));
+            File.WriteAllText(approval, "{}", new UTF8Encoding(false));
             ProcessStartInfo start = new ProcessStartInfo
             {
                 FileName = Path.GetFullPath(enginePath),
-                Arguments = "generate-isms " + Quote(template) + " \"mapping.json\" \"evidence.json\" \"values.json\" " + Quote(output),
+                Arguments = "generate-isms " + Quote(template) + " " + Quote(mapping) + " "
+                    + Quote(evidence) + " " + Quote(values) + " " + Quote(state) + " "
+                    + Quote(approval) + " " + Quote(output),
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
@@ -184,17 +195,45 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
                 throw new InvalidOperationException("The success case did not publish a generation report.");
             if (!string.Equals(ComputeSha256(template), originalHash, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Successful generation changed the original template.");
+
+            string approvedState = File.ReadAllText(state)
+                .Replace("\"status\":\"COMPLETED\"", "\"status\":\"APPROVED\"")
+                .Replace("\"stage\":\"COMPLETE\"", "\"stage\":\"APPROVED\"");
+            File.WriteAllText(state, approvedState, new UTF8Encoding(false));
+            string scopedOutput = Path.Combine(Path.GetDirectoryName(state), "direct-generation");
+            string generatedEvidence = Path.Combine(Path.GetDirectoryName(state), "system-evidence", "system-evidence.json");
+            string submittedValues = Path.Combine(Path.GetDirectoryName(state), "field-proposals.json");
+            ProcessResult scopedGeneration = RunWorkflow(enginePath, "generate-isms", template, mapping,
+                generatedEvidence, submittedValues, state, approval, scopedOutput);
+            if (scopedGeneration.ExitCode != 0
+                || Directory.GetFiles(scopedOutput, "*-ISMS-DRAFT-*.xlsx").Length != 1)
+                throw new InvalidOperationException("Valid approved direct generation failed: " + scopedGeneration.Output);
+
+            ProcessResult outOfScope = RunWorkflow(enginePath, "generate-isms", template, mapping, generatedEvidence,
+                submittedValues, state, approval, Path.GetDirectoryName(state));
+            if (outOfScope.ExitCode == 0)
+                throw new InvalidOperationException("Direct generation outside the approved run output passed.");
+
+            string stateBeforeStaleApproval = File.ReadAllText(state);
+            File.AppendAllText(approval, " ", new UTF8Encoding(false));
+            ProcessResult staleApproval = RunWorkflow(enginePath, "generate-isms", template, mapping, generatedEvidence,
+                submittedValues, state, approval, scopedOutput);
+            if (staleApproval.ExitCode == 0 || File.ReadAllText(state) != stateBeforeStaleApproval)
+                throw new InvalidOperationException("Stale direct approval was accepted or modified workflow state.");
         }
 
         private static void RunRejected(string enginePath, string template, string testRoot, string name, string unknownEvidence)
         {
             string caseRoot = Path.Combine(testRoot, name);
             Directory.CreateDirectory(caseRoot);
+            string project = Path.Combine(caseRoot, "project");
+            Directory.CreateDirectory(project);
+            File.WriteAllText(Path.Combine(project, "Demo.cs"),
+                "public class Demo {}", new UTF8Encoding(false));
             string mapping = Path.Combine(caseRoot, "mapping.json");
             string evidence = Path.Combine(caseRoot, "evidence.json");
             string values = Path.Combine(caseRoot, "field-values.json");
             string output = Path.Combine(testRoot + "-output", name);
-            Directory.CreateDirectory(output);
 
             string hash = ComputeSha256(template);
             if (name == "wrong-hash")
@@ -229,10 +268,25 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
                     required, hash, mapping, evidence, values, "Draft", "A1");
             }
 
-            ProcessResult result = Run(enginePath, template, mapping, evidence, values, output);
+            ProcessResult result = RunWorkflow(enginePath, "workflow-start", project, template, mapping, output);
+            if (result.ExitCode == 2)
+            {
+                string state = FindWorkflowState(output);
+                ProcessResult proposal = RunWorkflow(enginePath, "workflow-proposals", state, values);
+                if (proposal.ExitCode == 2)
+                {
+                    string approval = CreateWorkflowApproval(state, caseRoot);
+                    result = RunWorkflow(enginePath, "workflow-resume", state, approval);
+                }
+                else
+                {
+                    result = proposal;
+                }
+            }
             if (result.ExitCode == 0)
-                throw new InvalidOperationException("Rejected case unexpectedly passed: " + name);
-            if (Directory.GetFiles(output, "*-ISMS-DRAFT-*").Length != 0)
+                throw new InvalidOperationException("Rejected workflow unexpectedly passed: " + name);
+            if (Directory.Exists(output)
+                && Directory.GetFiles(output, "*-ISMS-DRAFT-*", SearchOption.AllDirectories).Length != 0)
                 throw new InvalidOperationException("Rejected case published a draft: " + name);
         }
 
@@ -330,60 +384,6 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
             return match.Groups[1].Value;
         }
 
-        private static ProcessResult Run(string enginePath, string template, string mapping,
-            string evidence, string values, string output)
-        {
-            Directory.CreateDirectory(output);
-            string project = Directory.CreateDirectory(Path.Combine(output, "_project")).FullName;
-            string proposal = Path.Combine(output, "field-proposals.json");
-            File.Copy(values, proposal, true);
-            string state = Path.Combine(output, "workflow-state.json");
-            string runId = "direct-test-" + Guid.NewGuid().ToString("N");
-            string templateHash = ComputeSha256(template);
-            string mappingHash = ComputeSha256(mapping);
-            string evidenceHash = ComputeSha256(evidence);
-            string proposalHash = ComputeSha256(proposal);
-            File.WriteAllText(state,
-                "{\"schemaVersion\":2,\"runId\":\"" + runId
-                + "\",\"status\":\"APPROVED\",\"stage\":\"APPROVED\",\"projectRoot\":\""
-                + EscapeJson(project) + "\",\"template\":\"" + EscapeJson(template)
-                + "\",\"mapping\":\"" + EscapeJson(mapping) + "\",\"evidence\":\""
-                + EscapeJson(evidence) + "\",\"fieldValues\":\"" + EscapeJson(proposal)
-                + "\",\"outputDirectory\":\"" + EscapeJson(output)
-                + "\",\"artifactHashes\":[{\"Key\":\"projectRoot\",\"Value\":\""
-                + ComputeDirectoryHash(project) + "\"},{\"Key\":\"template\",\"Value\":\""
-                + templateHash + "\"},{\"Key\":\"mapping\",\"Value\":\"" + mappingHash
-                + "\"},{\"Key\":\"evidence\",\"Value\":\"" + evidenceHash
-                + "\"},{\"Key\":\"fieldValues\",\"Value\":\"" + proposalHash
-                + "\"}],\"approvalHash\":null,\"retryCount\":0,\"maxRetries\":2,\"message\":\"Test approval\"}",
-                new UTF8Encoding(false));
-            string approval = Path.Combine(output, "approval.json");
-            File.WriteAllText(approval,
-                "{\"schemaVersion\":2,\"approved\":true,\"runId\":\"" + runId
-                + "\",\"scope\":\"PROPOSED_VALUES_ONLY\",\"templateSha256\":\"" + templateHash
-                + "\",\"mappingSha256\":\"" + mappingHash + "\",\"evidenceSha256\":\"" + evidenceHash
-                + "\",\"fieldValuesSha256\":\"" + proposalHash
-                + "\",\"approvalType\":\"LOCAL_APPROVAL_RECORD\"}",
-                new UTF8Encoding(false));
-
-            ProcessStartInfo startInfo = new ProcessStartInfo
-            {
-                FileName = Path.GetFullPath(enginePath),
-                Arguments = "generate-isms " + Quote(template) + " " + Quote(mapping) + " " + Quote(evidence) + " " + Quote(proposal) + " " + Quote(state) + " " + Quote(approval) + " " + Quote(output),
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using (Process process = Process.Start(startInfo))
-            {
-                string outputText = process.StandardOutput.ReadToEnd();
-                string errorText = process.StandardError.ReadToEnd();
-                process.WaitForExit();
-                return new ProcessResult { ExitCode = process.ExitCode, Output = outputText + errorText };
-            }
-        }
-
         private static string GetTimestampPrefix(string draftPath)
         {
             return Path.GetFileNameWithoutExtension(draftPath);
@@ -411,36 +411,6 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
         private static string Quote(string value)
         {
             return "\"" + value.Replace("\"", "\\\"") + "\"";
-        }
-
-        private static string EscapeJson(string value)
-        {
-            return value.Replace("\\", "\\\\").Replace("\"", "\\\"");
-        }
-
-        private static string ComputeDirectoryHash(string root)
-        {
-            using (SHA256 sha = SHA256.Create())
-            using (MemoryStream content = new MemoryStream())
-            {
-                foreach (string file in Directory.GetFiles(root, "*", SearchOption.AllDirectories))
-                {
-                    byte[] relative = Encoding.UTF8.GetBytes(
-                        file.Substring(root.Length).TrimStart('\\', '/') + "\n");
-                    content.Write(relative, 0, relative.Length);
-                    using (SHA256 fileHash = SHA256.Create())
-                    using (FileStream stream = File.OpenRead(file))
-                    {
-                        byte[] hash = fileHash.ComputeHash(stream);
-                        content.Write(hash, 0, hash.Length);
-                    }
-                }
-                content.Position = 0;
-                byte[] result = sha.ComputeHash(content);
-                StringBuilder hex = new StringBuilder(result.Length * 2);
-                foreach (byte value in result) hex.Append(value.ToString("x2"));
-                return hex.ToString();
-            }
         }
 
         private sealed class ProcessResult

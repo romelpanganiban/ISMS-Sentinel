@@ -81,7 +81,7 @@ namespace ISMS_Sentinel.Engine
                 try
                 {
                     if (!AgenticWorkflow.ValidateDirectGeneration(args[5], args[6],
-                        args[1], args[2], args[3], args[4]))
+                        args[1], args[2], args[3], args[4], args[7]))
                     {
                         Console.Error.WriteLine("Status: FAILED - APPROVAL_REQUIRED or approval state is stale.");
                         return 1;
@@ -144,6 +144,25 @@ namespace ISMS_Sentinel.Engine
                 try
                 {
                     return AgenticWorkflow.SubmitProposals(args[1], args[2]);
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine("Status: FAILED - " + AgenticWorkflow.SanitizeFailure(ex));
+                    return 1;
+                }
+            }
+
+            if (args.Length > 0
+                && string.Equals(args[0], "workflow-review-proposals", StringComparison.OrdinalIgnoreCase))
+            {
+                if (args.Length != 3)
+                {
+                    Console.Error.WriteLine("Usage: ISMS-Sentinel.Engine.exe workflow-review-proposals <state-file> <review-file>");
+                    return 2;
+                }
+                try
+                {
+                    return AgenticWorkflow.ReviewProposals(args[1], args[2]);
                 }
                 catch (Exception ex)
                 {

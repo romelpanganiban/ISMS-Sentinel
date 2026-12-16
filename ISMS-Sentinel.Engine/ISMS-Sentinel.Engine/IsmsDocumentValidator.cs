@@ -300,8 +300,7 @@ namespace ISMS_Sentinel.Engine
                 bool pending = !string.Equals(field.ReviewStatus, "approved", StringComparison.OrdinalIgnoreCase)
                     || (hasValue && !string.Equals(value.ReviewStatus, "approved", StringComparison.OrdinalIgnoreCase))
                     || string.Equals(field.Classification, "UNKNOWN", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(field.Classification, "MANUAL_INPUT", StringComparison.OrdinalIgnoreCase)
-                    || field.RequiresApproval;
+                    || string.Equals(field.Classification, "MANUAL_INPUT", StringComparison.OrdinalIgnoreCase);
 
                 if (!writable)
                 {

@@ -48,6 +48,7 @@ ISMS-Sentinel.Engine.exe generate-isms <template> <mapping> <evidence> <field-va
 ISMS-Sentinel.Engine.exe validate-isms <template> <mapping> <evidence> <field-values> <generated-workbook> <generation-report> <output-directory>
 ISMS-Sentinel.Engine.exe workflow-start <project-root> <template> <mapping> <output-directory>
 ISMS-Sentinel.Engine.exe workflow-proposals <state-file> <proposal-file>
+ISMS-Sentinel.Engine.exe workflow-review-proposals <state-file> <review-file>
 ISMS-Sentinel.Engine.exe workflow-status <state-file>
 ISMS-Sentinel.Engine.exe workflow-resume <state-file> <approval-file>
 ```

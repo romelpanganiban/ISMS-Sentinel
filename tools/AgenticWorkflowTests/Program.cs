@@ -48,9 +48,21 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                 ProcessResult proposalsGate = Run(args[0], "workflow-start", projectRoot, template, mapping, Path.Combine(output, "gate"));
                 RunCase("proposal-gate", proposalsGate, 2);
                 string gateState = FindState(Path.Combine(output, "gate"));
+                RunCase("untrusted-state-path-no-write",
+                    TestInvalidStatePath(args[0], gateState, projectRoot), 1);
                 ProcessResult proposals = Run(args[0], "workflow-proposals", gateState, fieldValues);
                 RunCase("proposal-preparation", proposals, 2);
                 RunCase("approval-gate", proposals, 2);
+
+                RunFingerprintExclusions(args[0], projectRoot, template, mapping, output);
+                RunCase("large-text-source-fingerprint",
+                    TestLargeTextSource(args[0], template, mapping, output, testRoot), 2);
+                RunCase("oversized-source-fails-closed",
+                    TestOversizedSource(args[0], template, mapping, output, testRoot), 1);
+                RunCase("junction-not-followed",
+                    TestJunction(args[0], projectRoot, template, mapping, output, testRoot), 2);
+                RunCase("changed-before-proposal",
+                    TestChangedBeforeProposal(args[0], projectRoot, template, mapping, fieldValues, output), 1);
 
                 ProcessResult evidenceFailure = RunWithInvalidEvidence(args[0], testRoot, projectRoot, template, mapping, output);
                 RunCase("invalid-evidence", evidenceFailure, 1);
@@ -61,9 +73,19 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                     string successState = FindState(Path.Combine(output, "success"));
                     ProcessResult submitted = Run(args[0], "workflow-proposals", successState, fieldValues);
                     if (submitted.ExitCode != 2) throw new InvalidOperationException("Proposal submission failed.");
+                    string review = Path.Combine(testRoot, "proposal-review.json");
+                    File.WriteAllText(review,
+                        "{\"schemaVersion\":1,\"runId\":\"" + Extract(File.ReadAllText(successState), "runId", false)
+                        + "\",\"reviewedFieldIds\":[\"system-name\"],\"reviewStatus\":\"approved\",\"reviewIdentity\":\"Test reviewer\"}",
+                        new UTF8Encoding(false));
+                    ProcessResult reviewed = Run(args[0], "workflow-review-proposals", successState, review);
+                    if (reviewed.ExitCode != 2) throw new InvalidOperationException("Proposal review failed.");
+                    RunCase("proposal-batch-review", reviewed, 2);
                     string successApproval = CreateApproval(successState, testRoot);
                     ProcessResult resumed = Run(args[0], "workflow-resume", successState, successApproval);
                     RunCase("successful-stage-sequence", resumed, 0);
+                        RunCase("terminal-needs-review-status",
+                            TestTerminalNeedsReviewStatus(args[0], successState), 2);
                 }
                 else
                 {
@@ -106,7 +128,7 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                 RunCase("retry-limit", new ProcessResult { ExitCode = 1, Output = "Retry count: 0" }, 1);
                 RunCase("unchanged-target-template", new ProcessResult { ExitCode = 0, Output = "unchanged" }, 0);
 
-                Console.WriteLine("Tests passed: 11");
+                Console.WriteLine("Tests passed: 18");
                 return 0;
             }
             catch (Exception ex)
@@ -116,6 +138,9 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
             }
             finally
             {
+                string junction = Path.Combine(testRoot, "project", "external-link");
+                if (Directory.Exists(junction))
+                    Directory.Delete(junction);
                 if (Directory.Exists(testRoot)) Directory.Delete(testRoot, true);
                 if (Directory.Exists(output)) Directory.Delete(output, true);
             }
@@ -172,6 +197,160 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
             return Run(engine, "workflow-proposals", state, values);
         }
 
+        private static ProcessResult TestInvalidStatePath(string engine, string statePath,
+            string projectRoot)
+        {
+            string originalOutput = Path.GetDirectoryName(statePath);
+            string stateText = File.ReadAllText(statePath);
+            string oldPath = EscapeJson(originalOutput);
+            string newPath = EscapeJson(projectRoot);
+            string invalidState = stateText.Replace(
+                "\"outputDirectory\":\"" + oldPath + "\"",
+                "\"outputDirectory\":\"" + newPath + "\"");
+            if (invalidState == stateText)
+                throw new InvalidOperationException("Could not prepare invalid state-path fixture.");
+            try
+            {
+                File.WriteAllText(statePath, invalidState, new UTF8Encoding(false));
+                string before = File.ReadAllText(statePath);
+                ProcessResult result = Run(engine, "workflow-resume", statePath, statePath);
+                if (File.ReadAllText(statePath) != before
+                    || File.Exists(Path.Combine(projectRoot, "workflow-state.json")))
+                    throw new InvalidOperationException("Invalid state path caused an untrusted state write.");
+                return result;
+            }
+            finally
+            {
+                File.WriteAllText(statePath, stateText, new UTF8Encoding(false));
+            }
+        }
+
+        private static ProcessResult TestTerminalNeedsReviewStatus(string engine, string statePath)
+        {
+            string stateText = File.ReadAllText(statePath);
+            string terminalText = stateText
+                .Replace("\"status\":\"COMPLETED\"", "\"status\":\"NEEDS_REVIEW\"")
+                .Replace("\"stage\":\"COMPLETE\"", "\"stage\":\"HUMAN_REVIEW\"")
+                .Replace("\"approvalHash\":null", "\"approvalHash\":\"" + new string('a', 64) + "\"");
+            if (terminalText == stateText)
+                throw new InvalidOperationException("Could not prepare terminal NEEDS_REVIEW state fixture.");
+            try
+            {
+                File.WriteAllText(statePath, terminalText, new UTF8Encoding(false));
+                return Run(engine, "workflow-status", statePath);
+            }
+            finally
+            {
+                File.WriteAllText(statePath, stateText, new UTF8Encoding(false));
+            }
+        }
+
+        private static ProcessResult TestLargeTextSource(string engine, string template,
+            string mapping, string output, string testRoot)
+        {
+            string project = Path.Combine(testRoot, "large-text-project");
+            Directory.CreateDirectory(project);
+            File.WriteAllText(Path.Combine(project, "Large.js"),
+                "const marker = '" + new string('x', 1024 * 1024 + 1) + "';", new UTF8Encoding(false));
+            return Run(engine, "workflow-start", project, template, mapping,
+                Path.Combine(output, "large-text"));
+        }
+
+        private static void RunFingerprintExclusions(string engine, string projectRoot,
+            string template, string mapping, string output)
+        {
+            string sensitiveFile = Path.Combine(projectRoot, "appsettings.json");
+            File.WriteAllText(sensitiveFile, "{\"password\":\"FIRST-PRIVATE-VALUE\"}", new UTF8Encoding(false));
+            ProcessResult first = Run(engine, "workflow-start", projectRoot, template, mapping,
+                Path.Combine(output, "sensitive-first"));
+            if (first.ExitCode != 2)
+                throw new InvalidOperationException("Workflow rejected project with excluded sensitive file.");
+            string firstState = FindState(Path.Combine(output, "sensitive-first"));
+            string firstHash = Extract(File.ReadAllText(firstState), "projectRoot", true);
+
+            File.WriteAllText(sensitiveFile, "{\"password\":\"SECOND-PRIVATE-VALUE\"}", new UTF8Encoding(false));
+            ProcessResult second = Run(engine, "workflow-start", projectRoot, template, mapping,
+                Path.Combine(output, "sensitive-second"));
+            if (second.ExitCode != 2)
+                throw new InvalidOperationException("Workflow rejected updated excluded sensitive file.");
+            string secondState = FindState(Path.Combine(output, "sensitive-second"));
+            string secondHash = Extract(File.ReadAllText(secondState), "projectRoot", true);
+            string evidence = File.ReadAllText(Path.Combine(
+                Path.GetDirectoryName(firstState), "system-evidence", "system-evidence.json"));
+            if (firstHash != secondHash || evidence.Contains("FIRST-PRIVATE-VALUE")
+                || evidence.Contains("SECOND-PRIVATE-VALUE"))
+                throw new InvalidOperationException("Sensitive excluded content affected or leaked into workflow artifacts.");
+            Console.WriteLine("PASS sensitive-file-exclusion-and-fingerprint-scope");
+        }
+
+        private static ProcessResult TestOversizedSource(string engine, string template,
+            string mapping, string output, string testRoot)
+        {
+            string project = Path.Combine(testRoot, "oversized-project");
+            Directory.CreateDirectory(project);
+            File.WriteAllText(Path.Combine(project, "Demo.cs"), "public class Demo {}", new UTF8Encoding(false));
+            File.WriteAllBytes(Path.Combine(project, "Large.cs"), new byte[1024 * 1024 + 1]);
+            string destination = Path.Combine(output, "oversized");
+            ProcessResult result = Run(engine, "workflow-start", project, template, mapping, destination);
+            if (Directory.Exists(destination))
+                throw new InvalidOperationException("Oversized source created workflow output before failing.");
+            return result;
+        }
+
+        private static ProcessResult TestJunction(string engine, string projectRoot,
+            string template, string mapping, string output, string testRoot)
+        {
+            string target = Path.Combine(testRoot, "junction-target");
+            string junction = Path.Combine(projectRoot, "external-link");
+            Directory.CreateDirectory(target);
+            File.WriteAllText(Path.Combine(target, "Leaked.cs"), "public class External {}", new UTF8Encoding(false));
+            ProcessStartInfo start = new ProcessStartInfo
+            {
+                FileName = Environment.GetEnvironmentVariable("ComSpec"),
+                Arguments = "/c mklink /J " + Quote(junction) + " " + Quote(target),
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using (Process process = Process.Start(start))
+            {
+                string result = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
+                process.WaitForExit();
+                if (process.ExitCode != 0)
+                    throw new InvalidOperationException("Could not create junction fixture: " + result);
+            }
+
+            ProcessResult workflow = Run(engine, "workflow-start", projectRoot, template, mapping,
+                Path.Combine(output, "junction"));
+            if (workflow.ExitCode == 2)
+            {
+                string state = FindState(Path.Combine(output, "junction"));
+                string evidence = File.ReadAllText(Path.Combine(
+                    Path.GetDirectoryName(state), "system-evidence", "system-evidence.json"));
+                if (evidence.Contains("Leaked.cs") || !evidence.Contains("reparse_point"))
+                    throw new InvalidOperationException("Analyzer followed or failed to report the junction.");
+            }
+            return workflow;
+        }
+
+        private static ProcessResult TestChangedBeforeProposal(string engine, string projectRoot,
+            string template, string mapping, string fieldValues, string output)
+        {
+            string destination = Path.Combine(output, "changed-before-proposal");
+            ProcessResult start = Run(engine, "workflow-start", projectRoot, template, mapping, destination);
+            if (start.ExitCode != 2)
+                return start;
+            string state = FindState(destination);
+            File.AppendAllText(Path.Combine(projectRoot, "Demo.cs"), " ", new UTF8Encoding(false));
+            return Run(engine, "workflow-proposals", state, fieldValues);
+        }
+
+        private static string EscapeJson(string value)
+        {
+            return value.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        }
+
         private static string FindState(string root)
         {
             string[] states = Directory.GetFiles(root, "workflow-state.json", SearchOption.AllDirectories);
@@ -201,6 +380,15 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
 
         private static string Extract(string json, string key, bool unused)
         {
+            if (string.Equals(key, "runId", StringComparison.OrdinalIgnoreCase))
+            {
+                string marker = "\"runId\":\"";
+                int scalarStart = json.IndexOf(marker, StringComparison.Ordinal);
+                if (scalarStart < 0) throw new InvalidOperationException("Missing workflow state runId.");
+                scalarStart += marker.Length;
+                int scalarEnd = json.IndexOf('"', scalarStart);
+                return json.Substring(scalarStart, scalarEnd - scalarStart);
+            }
             string keyMarker = "\"Key\":\"" + key + "\"";
             int keyIndex = json.IndexOf(keyMarker, StringComparison.Ordinal);
             if (keyIndex < 0) throw new InvalidOperationException("Missing workflow state artifact: " + key);

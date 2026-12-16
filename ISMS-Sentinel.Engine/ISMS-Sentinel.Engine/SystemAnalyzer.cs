@@ -4,8 +4,10 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.Serialization.Json;
 using System.Security;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Diagnostics;
 
 namespace ISMS_Sentinel.Engine
 {
@@ -15,6 +17,9 @@ namespace ISMS_Sentinel.Engine
         private const int MaximumDirectoryEntries = 25000;
         private const int MaximumFileBytes = 1024 * 1024;
         private const long MaximumTotalBytes = 25L * 1024L * 1024L;
+        private const long MaximumFingerprintFileBytes = 16L * 1024L * 1024L;
+        private const long MaximumFingerprintTotalBytes = 100L * 1024L * 1024L;
+        private const int MaximumFingerprintMilliseconds = 120000;
         private const int MaximumFindings = 10000;
         private const int MaximumSkippedRecords = 1000;
 
@@ -159,6 +164,127 @@ namespace ISMS_Sentinel.Engine
                 : document.Coverage.SkippedPathCount > 0 ? "READY - REVIEW SKIPPED PATHS" : "READY";
             Console.WriteLine("Status: " + status);
             return 0;
+        }
+
+        internal static string ComputeProjectFingerprint(string projectRoot)
+        {
+            string root = NormalizeDirectory(projectRoot);
+            EnsureLocalPath(root);
+            if (!Directory.Exists(root)
+                || string.Equals(root, Path.GetPathRoot(root), StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("A local project subdirectory is required for fingerprinting.");
+            EnsureNoReparseAncestors(root);
+
+            string first = ComputeProjectFingerprintPass(root);
+            string second = ComputeProjectFingerprintPass(root);
+            if (!string.Equals(first, second, StringComparison.Ordinal))
+                throw new IOException("Project changed while its fingerprint was being computed.");
+            return first;
+        }
+
+        private static string ComputeProjectFingerprintPass(string root)
+        {
+            List<string> records = new List<string>();
+            Stack<string> directories = new Stack<string>();
+            directories.Push(root);
+            int entryCount = 0;
+            int fileCount = 0;
+            long totalBytes = 0;
+            Stopwatch stopwatch = Stopwatch.StartNew();
+
+            while (directories.Count > 0)
+            {
+                string directory = directories.Pop();
+                foreach (string path in Directory.EnumerateFileSystemEntries(directory))
+                {
+                    if (stopwatch.ElapsedMilliseconds > MaximumFingerprintMilliseconds)
+                        throw new IOException("Project fingerprint time budget reached.");
+                    if (++entryCount > MaximumDirectoryEntries)
+                        throw new IOException("Project fingerprint entry limit reached.");
+
+                    string relative = Path.GetFullPath(path).Substring(root.Length)
+                        .TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                        .Replace(Path.DirectorySeparatorChar, '/');
+                    FileAttributes attributes = File.GetAttributes(path);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        records.Add("reparse\n" + relative);
+                        continue;
+                    }
+
+                    if ((attributes & FileAttributes.Directory) != 0)
+                    {
+                        string name = Path.GetFileName(path);
+                        if (ExcludedDirectories.Contains(name) || IsSensitiveName(name))
+                        {
+                            records.Add("excluded-directory\n" + (IsSensitiveName(name) ? "[sensitive]" : relative));
+                            continue;
+                        }
+                        records.Add("directory\n" + relative);
+                        directories.Push(path);
+                        continue;
+                    }
+
+                    string fileName = Path.GetFileName(path);
+                    if (IsSensitiveName(fileName))
+                    {
+                        records.Add("sensitive-file-excluded");
+                        continue;
+                    }
+                    if (IsGeneratedFile(fileName))
+                    {
+                        records.Add("generated-file\n" + relative);
+                        continue;
+                    }
+                    if (!IsTextFile(fileName))
+                    {
+                        records.Add("unsupported-file\n" + relative);
+                        continue;
+                    }
+
+                    FileInfo before = new FileInfo(path);
+                    long length = before.Length;
+                    if (length > MaximumFingerprintFileBytes)
+                        throw new IOException("Project fingerprint file-size budget reached.");
+                    if (fileCount >= MaximumFiles || totalBytes + length > MaximumFingerprintTotalBytes)
+                        throw new IOException("Project fingerprint coverage budget reached.");
+
+                    if (HasBinaryPrefix(path))
+                    {
+                        if (length > MaximumFileBytes)
+                            throw new IOException("Project fingerprint oversized binary file limit reached.");
+                        records.Add("binary-content\n" + relative);
+                        continue;
+                    }
+
+                    DateTime lastWrite = before.LastWriteTimeUtc;
+                    byte[] contentHash;
+                    using (SHA256 fileHasher = SHA256.Create())
+                    using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                        contentHash = fileHasher.ComputeHash(stream);
+
+                    FileInfo after = new FileInfo(path);
+                    after.Refresh();
+                    if (!after.Exists || after.Length != length || after.LastWriteTimeUtc != lastWrite)
+                        throw new IOException("Project file changed while its fingerprint was being computed.");
+
+                    records.Add("text-file\n" + relative + "\n" + length.ToString(CultureInfo.InvariantCulture)
+                        + "\n" + Convert.ToBase64String(contentHash));
+                    fileCount++;
+                    totalBytes += length;
+                }
+            }
+
+            records.Sort(StringComparer.Ordinal);
+            using (SHA256 hasher = SHA256.Create())
+            {
+                byte[] bytes = Encoding.UTF8.GetBytes(string.Join("\n", records));
+                byte[] digest = hasher.ComputeHash(bytes);
+                StringBuilder hex = new StringBuilder(digest.Length * 2);
+                foreach (byte value in digest)
+                    hex.Append(value.ToString("x2"));
+                return hex.ToString();
+            }
         }
 
         public static string SanitizeFailure(Exception exception)
