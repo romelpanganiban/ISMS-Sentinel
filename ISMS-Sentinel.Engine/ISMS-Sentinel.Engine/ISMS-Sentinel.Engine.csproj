@@ -53,6 +53,7 @@
     <Compile Include="SystemEvidence.cs" />
     <Compile Include="TemplateMappingValidator.cs" />
     <Compile Include="ExcelTarget.cs" />
+    <Compile Include="ExcelFitInspector.cs" />
   </ItemGroup>
   <ItemGroup>
     <None Include="App.config" />

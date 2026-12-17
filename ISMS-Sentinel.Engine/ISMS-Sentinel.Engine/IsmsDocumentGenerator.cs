@@ -81,6 +81,12 @@ namespace ISMS_Sentinel.Engine
 
         [DataMember(Name = "sheetCoverage", Order = 10)]
         public List<IsmsSheetCoverage> SheetCoverage { get; set; }
+
+        [DataMember(Name = "fitChecks", Order = 11)]
+        public List<IsmsFitCheck> FitChecks { get; set; }
+
+        [DataMember(Name = "preflightStatus", Order = 12)]
+        public string PreflightStatus { get; set; }
     }
 
     [DataContract]
@@ -167,6 +173,7 @@ namespace ISMS_Sentinel.Engine
             Excel.Workbooks books = null;
             Excel.Workbook book = null;
             Excel.Sheets sheets = null;
+            ExcelFitInspector fitInspector = null;
             IsmsGenerationReport report = new IsmsGenerationReport
             {
                 SchemaVersion = SupportedSchemaVersion,
@@ -178,7 +185,9 @@ namespace ISMS_Sentinel.Engine
                 EvidenceReferences = new List<string>(),
                 PendingFieldReasons = new List<IsmsPendingFieldReason>(),
                 SheetCoverage = new List<IsmsSheetCoverage>(),
-                Errors = new List<string>()
+                Errors = new List<string>(),
+                FitChecks = new List<IsmsFitCheck>(),
+                PreflightStatus = "DISPOSABLE_COPY"
             };
             bool draftPublished = false;
 
@@ -192,6 +201,8 @@ namespace ISMS_Sentinel.Engine
                 books = app.Workbooks;
                 book = books.Open(temporaryPath, UpdateLinks: 0, ReadOnly: false);
                 sheets = book.Worksheets;
+                fitInspector = new ExcelFitInspector(books);
+                Dictionary<string, string[]> shapeStates = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
 
                 HashSet<string> writtenTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 Dictionary<string, IsmsSheetCoverage> coverageBySheet =
@@ -248,17 +259,24 @@ namespace ISMS_Sentinel.Engine
                         continue;
                     }
 
-                    WriteField(sheets, field, value, writtenTargets, report);
-                    coverage.PopulatedFieldCount++;
+                    WriteField(sheets, field, value, writtenTargets, report, shapeStates);
+                    IsmsFitCheck fit = InspectWrittenField(sheets, field, fitInspector, shapeStates);
+                    report.FitChecks.Add(fit);
+                    if (fit.Status == "FAILED")
+                        report.Errors.Add(field.Sheet + "!" + fit.Target + ": " + fit.Reason);
+                    if (fit.Status == "UNVERIFIED")
+                        AddPending(report, coverage, field, "content-fit-unverified: " + fit.Reason);
+                    else
+                        coverage.PopulatedFieldCount++;
                 }
                 report.SheetCoverage.AddRange(coverageBySheet.Values);
+                if (report.Errors.Count > 0)
+                    return RejectPreflight(reportPath, reportTemp, report);
 
-                bool preserveMacros = string.Equals(extension, ".xlsm", StringComparison.OrdinalIgnoreCase);
-                if (preserveMacros)
-                    book.Save();
-                else
-                    book.Save();
+                book.Save();
 
+                fitInspector.Dispose();
+                fitInspector = null;
                 Release(sheets);
                 sheets = null;
                 book.Close(true);
@@ -270,9 +288,12 @@ namespace ISMS_Sentinel.Engine
                 Release(app);
                 app = null;
 
-                VerifyWorkbook(temporaryPath);
+                VerifyWorkbook(temporaryPath, mapping, report, shapeStates);
                 if (!string.Equals(ComputeSha256(template), originalHash, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("The original template changed during generation.");
+                if (report.Errors.Count > 0)
+                    return RejectPreflight(reportPath, reportTemp, report);
+                report.PreflightStatus = report.PendingFieldIds.Count == 0 ? "SCREEN_LAYOUT_VERIFIED" : "REVIEW_REQUIRED";
 
                 if (File.Exists(finalPath))
                     throw new IOException("A generated draft with the same name already exists.");
@@ -299,11 +320,11 @@ namespace ISMS_Sentinel.Engine
                 if (draftPublished)
                     DeleteIfExists(finalPath);
                 DeleteIfExists(reportTemp);
-                DeleteIfExists(temporaryPath);
                 throw;
             }
             finally
             {
+                if (fitInspector != null) fitInspector.Dispose();
                 Release(sheets);
                 if (book != null)
                 {
@@ -318,7 +339,36 @@ namespace ISMS_Sentinel.Engine
                     catch { }
                 }
                 Release(app);
+                DeleteIfExists(temporaryPath);
             }
+        }
+
+        private static int RejectPreflight(string reportPath, string reportTemp, IsmsGenerationReport report)
+        {
+            report.PreflightStatus = "REJECTED_NO_DRAFT";
+            foreach (IsmsFitCheck fit in report.FitChecks)
+                if (!report.PendingFieldIds.Contains(fit.FieldId))
+                {
+                    report.PendingFieldIds.Add(fit.FieldId);
+                    report.PendingFieldReasons.Add(new IsmsPendingFieldReason
+                    {
+                        FieldId = fit.FieldId, Sheet = fit.Sheet,
+                        Reason = "Disposable-copy preflight rejected; no draft generated. " + fit.Reason
+                    });
+                }
+            report.PopulatedFieldIds.Clear();
+            foreach (IsmsSheetCoverage coverage in report.SheetCoverage)
+            {
+                coverage.PopulatedFieldCount = 0;
+                coverage.PendingFieldCount = report.PendingFieldReasons.FindAll(p =>
+                    string.Equals(p.Sheet, coverage.Sheet, StringComparison.OrdinalIgnoreCase)).Count;
+            }
+            WriteReport(reportPath, reportTemp, report);
+            File.Move(reportTemp, reportPath);
+            foreach (string error in report.Errors) Console.Error.WriteLine("Preflight: " + error);
+            Console.Error.WriteLine("Status: FAILED - disposable-copy preflight rejected; no draft generated.");
+            Console.WriteLine("Generation report: " + reportPath);
+            return 1;
         }
 
         private static void ValidateInputs(string template, string mapping, string evidence,
@@ -438,7 +488,8 @@ namespace ISMS_Sentinel.Engine
         }
 
         private static void WriteField(Excel.Sheets sheets, TemplateMappingField field,
-            IsmsFieldValue value, HashSet<string> writtenTargets, IsmsGenerationReport report)
+            IsmsFieldValue value, HashSet<string> writtenTargets, IsmsGenerationReport report,
+            Dictionary<string, string[]> shapeStates)
         {
             Excel.Worksheet worksheet = null;
             Excel.Range target = null;
@@ -461,6 +512,10 @@ namespace ISMS_Sentinel.Engine
                         string shapeKey = ExcelTarget.GetIdentity(field, worksheet.Name, null);
                         if (!writtenTargets.Add(shapeKey))
                             throw new InvalidOperationException("A workbook target is duplicated.");
+                        shapeStates.Add(field.Id, new[]
+                        {
+                            ExcelTarget.GetShapeGeometrySignature(shape), ExcelTarget.GetShapeStyleSignature(shape)
+                        });
                         ExcelTarget.WriteShapeText(shape, value.ProposedValue);
                     }
                     finally
@@ -591,11 +646,42 @@ namespace ISMS_Sentinel.Engine
                 return (T)serializer.ReadObject(stream);
         }
 
-        private static void VerifyWorkbook(string path)
+        private static IsmsFitCheck InspectWrittenField(Excel.Sheets sheets, TemplateMappingField field,
+            ExcelFitInspector inspector, Dictionary<string, string[]> shapeStates)
+        {
+            Excel.Worksheet worksheet = null;
+            Excel.Range cell = null;
+            Excel.Shape shape = null;
+            try
+            {
+                worksheet = (Excel.Worksheet)sheets.get_Item(field.Sheet);
+                if (ExcelTarget.IsCell(field))
+                {
+                    cell = worksheet.get_Range(field.Address, Type.Missing);
+                    return inspector.CheckCell(field, cell);
+                }
+                shape = ExcelTarget.FindShape(worksheet, field.ShapeName);
+                if (shape == null) throw new InvalidOperationException("Written shape is missing.");
+                string[] before = shapeStates[field.Id];
+                string geometry = ExcelTarget.GetShapeGeometrySignature(shape);
+                string style = ExcelTarget.GetShapeStyleSignature(shape);
+                if (before[0] != geometry || before[1] != style)
+                    return ExcelFitInspector.Result(field, "FAILED",
+                        "Proposed text changes original shape geometry or style (including AutoSize/wrap). Before: "
+                        + before[0] + "; after: " + geometry + "; style changed: " + (before[1] != style) + ".");
+                return inspector.CheckShape(field, shape);
+            }
+            finally { Release(shape); Release(cell); Release(worksheet); }
+        }
+
+        private static void VerifyWorkbook(string path, TemplateMapping mapping, IsmsGenerationReport report,
+            Dictionary<string, string[]> shapeStates)
         {
             Excel.Application app = null;
             Excel.Workbooks books = null;
             Excel.Workbook book = null;
+            Excel.Sheets sheets = null;
+            ExcelFitInspector inspector = null;
             try
             {
                 app = new Excel.Application();
@@ -605,9 +691,29 @@ namespace ISMS_Sentinel.Engine
                 app.AutomationSecurity = Office.MsoAutomationSecurity.msoAutomationSecurityForceDisable;
                 books = app.Workbooks;
                 book = books.Open(path, UpdateLinks: 0, ReadOnly: true);
+                sheets = book.Worksheets;
+                inspector = new ExcelFitInspector(books);
+                report.FitChecks.Clear();
+                foreach (TemplateMappingField field in mapping.Fields)
+                    if (report.PopulatedFieldIds.Contains(field.Id))
+                    {
+                        IsmsFitCheck fit = InspectWrittenField(sheets, field, inspector, shapeStates);
+                        report.FitChecks.Add(fit);
+                        if (fit.Status == "FAILED")
+                            report.Errors.Add(field.Sheet + "!" + fit.Target + ": " + fit.Reason);
+                        if (fit.Status == "UNVERIFIED" && !report.PendingFieldIds.Contains(field.Id))
+                        {
+                            IsmsSheetCoverage coverage = report.SheetCoverage.Find(c =>
+                                string.Equals(c.Sheet, field.Sheet, StringComparison.OrdinalIgnoreCase));
+                            coverage.PopulatedFieldCount--;
+                            AddPending(report, coverage, field, "content-fit-unverified after reopen: " + fit.Reason);
+                        }
+                    }
             }
             finally
             {
+                if (inspector != null) inspector.Dispose();
+                Release(sheets);
                 if (book != null)
                 {
                     try { book.Close(false); }

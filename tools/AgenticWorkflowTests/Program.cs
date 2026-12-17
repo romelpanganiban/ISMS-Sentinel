@@ -230,6 +230,7 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                 workbook = workbooks.Add();
                 sheet = workbook.Worksheets.Item(1);
                 sheet.Name = "Draft";
+                sheet.Range("A1").EntireColumn.ColumnWidth = 36;
                 sheet.Range("A1").Value2 = "Original example";
                 workbook.SaveAs(path, 51);
             }

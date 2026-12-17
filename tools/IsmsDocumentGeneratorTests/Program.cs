@@ -35,6 +35,11 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
                 RunRejected(args[0], template, testRoot, "formula-injection", null);
                 RunRejected(args[0], template, testRoot, "protected-cell", null);
                 RunRejected(args[0], template, testRoot, "missing-required", null);
+                RunLayoutCase(args[0], template, testRoot, "autosize", 1);
+                RunLayoutCase(args[0], template, testRoot, "clipped-cell", 1);
+                RunLayoutCase(args[0], template, testRoot, "clipped-height", 1);
+                RunLayoutCase(args[0], template, testRoot, "merged-clip", 2);
+                RunLayoutCase(args[0], template, testRoot, "whitespace", 0);
 
                 if (!string.Equals(ComputeSha256(template), originalHash, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("The original workbook hash changed.");
@@ -42,7 +47,7 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
                 Console.WriteLine("PASS approved cell, text-box, flowchart-node replacements and drawing preservation");
                 Console.WriteLine("PASS direct approval gate, evidence, formula/protected/review/hash rejection");
                 Console.WriteLine("PASS missing-required pending status, preservation and original unchanged");
-                Console.WriteLine("Tests passed: 11");
+                Console.WriteLine("Tests passed: 16");
                 return 0;
             }
             catch (Exception ex)
@@ -90,6 +95,7 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
                 workbook = workbooks.Add();
                 sheet = workbook.Worksheets.Item(1);
                 sheet.Name = "Draft";
+                sheet.Range("A1").EntireColumn.ColumnWidth = 36;
                 sheet.Range("A1").Value2 = "Existing example";
                 formula = sheet.Range("B1");
                 formula.Formula = "=1+1";
@@ -109,7 +115,7 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
                 titleBox.TextFrame.Characters().Font.Size = 14;
                 titleBox.Fill.ForeColor.RGB = 16777215;
                 nodeAnchor = sheet.Range("B3");
-                processNode = sheet.Shapes.AddShape(61, nodeAnchor.Left, nodeAnchor.Top, 140, 28);
+                processNode = sheet.Shapes.AddShape(61, nodeAnchor.Left, nodeAnchor.Top, 240, 40);
                 processNode.Name = "Flow Node";
                 processNode.TextFrame.Characters().Text = "Previous process";
                 untouchedAnchor = sheet.Range("A5");
@@ -224,6 +230,11 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
             if (!string.Equals(ComputeSha256(template), originalHash, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Successful generation changed the original template.");
             VerifyGeneratedDrawings(drafts[0]);
+            string fitReport = File.ReadAllText(Directory.GetFiles(output,
+                "generation-report-*.json", SearchOption.AllDirectories)[0]);
+            if (!fitReport.Contains("\"preflightStatus\":\"SCREEN_LAYOUT_VERIFIED\"")
+                || !fitReport.Contains("\"printFit\":\"UNVERIFIED\""))
+                throw new InvalidOperationException("Reopened synthetic shape fit or unverified print status was not reported.");
 
             string approvedState = File.ReadAllText(state)
                 .Replace("\"status\":\"COMPLETED\"", "\"status\":\"APPROVED\"")
@@ -249,6 +260,163 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
                 submittedValues, state, approval, scopedOutput);
             if (staleApproval.ExitCode == 0 || File.ReadAllText(state) != stateBeforeStaleApproval)
                 throw new InvalidOperationException("Stale direct approval was accepted or modified workflow state.");
+        }
+
+        private static void RunLayoutCase(string enginePath, string original, string testRoot, string mode, int expected)
+        {
+            string root = Path.Combine(testRoot, "layout-" + mode);
+            Directory.CreateDirectory(root);
+            string template = Path.Combine(root, "fixture.xlsx");
+            File.Copy(original, template);
+            string longText = "Synthetic content-fit regression with deliberately long complete text. "
+                + "This sentence must remain present without truncation, font shrinking or layout changes. "
+                + "Additional complete words reproduce a clipped wrapped field in the original-height merged area. "
+                + "All approved synthetic content must survive or be explicitly held for review.";
+            EditWorkbook(template, workbook =>
+            {
+                dynamic sheet = workbook.Worksheets.Item("Draft");
+                try
+                {
+                    if (mode == "autosize")
+                        foreach (string name in new[] { "Title Box", "Untouched Box" })
+                        {
+                            dynamic shape = sheet.Shapes.Item(name);
+                            try
+                            {
+                                shape.TextFrame.Characters().Text = "";
+                                shape.TextFrame.Characters().Font.Name = "Calibri";
+                                shape.TextFrame.Characters().Font.Size = 11;
+                                shape.TextFrame.AutoSize = true;
+                                shape.TextFrame2.WordWrap = 0;
+                                shape.Width = 14.545747756958008;
+                                shape.Height = 20.83149528503418;
+                            }
+                            finally { Release((object)shape); }
+                        }
+                    if (mode == "clipped-cell") sheet.Range("A1").WrapText = false;
+                    if (mode == "clipped-height") sheet.Range("A1").RowHeight = 3;
+                    if (mode == "merged-clip")
+                    {
+                        sheet.Range("G23:H23").Merge();
+                        sheet.Range("G23:H23").ColumnWidth = 18.25;
+                        sheet.Range("G23").RowHeight = 42.75;
+                        sheet.Range("G23").Font.Name = "Calibri";
+                        sheet.Range("G23").Font.Size = 10;
+                        sheet.Range("G23").WrapText = true;
+                    }
+                    if (mode == "whitespace")
+                    {
+                        dynamic trailing = workbook.Worksheets.Add();
+                        try
+                        {
+                            trailing.Name = "Draft ";
+                            trailing.Range("A1").EntireColumn.ColumnWidth = 36;
+                            trailing.Range("A1").Value2 = "Independent original";
+                            if ((string)trailing.Name != "Draft ")
+                                throw new InvalidOperationException("Trailing worksheet identity was not preserved.");
+                        }
+                        finally { Release((object)trailing); }
+                    }
+                }
+                finally { Release((object)sheet); }
+            });
+            string before = ComputeSha256(template);
+            string mapping = Path.Combine(root, "mapping.json");
+            string evidence = Path.Combine(root, "evidence.json");
+            string values = Path.Combine(root, "values.json");
+            WriteSuccessInputs(template, mapping, evidence, values);
+            string mapJson = File.ReadAllText(mapping);
+            string valueJson = File.ReadAllText(values);
+            if (mode == "autosize")
+            {
+                mapJson = mapJson.Replace("\"targetType\":\"flowchartNode\",\"shapeName\":\"Flow Node\",\"shapeType\":1,\"autoShapeType\":61,\"anchorAddress\":\"B3\"",
+                    "\"targetType\":\"textBox\",\"shapeName\":\"Untouched Box\",\"shapeType\":17,\"anchorAddress\":\"A5\"");
+                valueJson = valueJson.Replace("\"proposedValue\":\"C#\"", "\"proposedValue\":\"DemoStore\"")
+                    .Replace("Human-confirmed process step", "dbo.FixtureRow");
+            }
+            if (mode == "clipped-cell" || mode == "merged-clip")
+            {
+                valueJson = valueJson.Replace("\"fieldId\":\"program-language\",\"proposedValue\":\"C#\"",
+                    "\"fieldId\":\"program-language\",\"proposedValue\":\"" + longText + "\"");
+                if (mode == "merged-clip") mapJson = mapJson.Replace("\"address\":\"A1\"", "\"address\":\"G23\"");
+            }
+            if (mode == "whitespace")
+            {
+                mapJson = mapJson.Substring(0, mapJson.Length - 2)
+                    + ",{\"id\":\"trailing-name\",\"sheet\":\"Draft \",\"address\":\"A1\",\"label\":\"Programming Language\",\"classification\":\"SYSTEM_METADATA\",\"dataType\":\"text\",\"required\":true,\"evidenceSources\":[\"EV-000001\"],\"populationMethod\":\"MANUAL\",\"requiresApproval\":false,\"reviewStatus\":\"approved\"}]}";
+                valueJson = valueJson.Substring(0, valueJson.Length - 2)
+                    + ",{\"fieldId\":\"trailing-name\",\"proposedValue\":\"Independent name\",\"dataType\":\"text\",\"evidenceIds\":[\"EV-000001\"],\"reviewStatus\":\"approved\"}]}";
+            }
+            File.WriteAllText(mapping, mapJson, new UTF8Encoding(false));
+            File.WriteAllText(values, valueJson, new UTF8Encoding(false));
+            string project = Path.Combine(root, "project");
+            Directory.CreateDirectory(project);
+            File.WriteAllText(Path.Combine(project, "Demo.cs"), "public class Demo {\n if (true) { }\n}");
+            string output = Path.Combine(testRoot + "-output", "layout-" + mode);
+            ProcessResult gate = RunWorkflow(enginePath, "workflow-start", project, template, mapping, output);
+            if (gate.ExitCode != 2) throw new InvalidOperationException("Layout proposal gate failed: " + gate.Output);
+            string state = FindWorkflowState(output);
+            ProcessResult proposal = RunWorkflow(enginePath, "workflow-proposals", state, values);
+            if (proposal.ExitCode != 2) throw new InvalidOperationException("Layout approval gate failed: " + proposal.Output);
+            string approval = CreateWorkflowApproval(state, root);
+            ProcessResult result = RunWorkflow(enginePath, "workflow-resume", state, approval);
+            if (result.ExitCode != expected)
+                throw new InvalidOperationException("Unexpected layout result for " + mode + ": " + result.Output);
+            string[] reports = Directory.GetFiles(output, "generation-report-*.json", SearchOption.AllDirectories);
+            if (reports.Length != 1) throw new InvalidOperationException("Layout preflight report missing: " + mode);
+            string report = File.ReadAllText(reports[0]);
+            string[] drafts = Directory.GetFiles(output, "*-ISMS-DRAFT-*.xlsx", SearchOption.AllDirectories);
+            if (expected == 1)
+            {
+                if (drafts.Length != 0 || !report.Contains("\"preflightStatus\":\"REJECTED_NO_DRAFT\"")
+                    || report.Contains(".isms-draft-") || !report.Contains("\"populatedFieldIds\":[]"))
+                    throw new InvalidOperationException("Failed preflight published a workbook or reported published values.");
+                if (mode == "autosize" && Regex.Matches(report, "\"status\":\"FAILED\"").Count != 2)
+                    throw new InvalidOperationException("Both original-dimension AutoSize expansions were not rejected.");
+            }
+            else
+            {
+                if (drafts.Length != 1) throw new InvalidOperationException("Reviewable/successful synthetic draft missing.");
+                if (mode == "merged-clip" && (!report.Contains("\"status\":\"UNVERIFIED\"")
+                    || !report.Contains("content-fit-unverified") || !report.Contains("\"printFit\":\"UNVERIFIED\"")))
+                    throw new InvalidOperationException("Merged clipping risk was not explicitly held for review.");
+                EditWorkbook(drafts[0], workbook =>
+                {
+                    string sheetName = mode == "whitespace" ? "Draft " : "Draft";
+                    string address = mode == "whitespace" ? "A1" : "G23";
+                    string expectedValue = mode == "whitespace" ? "Independent name" : longText;
+                    if ((string)workbook.Worksheets.Item(sheetName).Range(address).Value2 != expectedValue)
+                        throw new InvalidOperationException("Approved synthetic text was omitted or truncated.");
+                }, true);
+                if (mode == "whitespace" && (!report.Contains("\"sheet\":\"Draft \"")
+                    || !report.Contains("\"populatedFieldIds\":[\"flow-node\",\"program-language\",\"title-box\",\"trailing-name\"]")))
+                    throw new InvalidOperationException("Generator merged distinct worksheet identities or coverage.");
+            }
+            if (ComputeSha256(template) != before) throw new InvalidOperationException("Preflight changed its original fixture.");
+            Console.WriteLine("PASS disposable-layout-" + mode);
+        }
+
+        private static void EditWorkbook(string path, Action<dynamic> action, bool readOnly = false)
+        {
+            dynamic excel = null, books = null, book = null;
+            try
+            {
+                excel = Activator.CreateInstance(Type.GetTypeFromProgID("Excel.Application"));
+                excel.Visible = false;
+                excel.DisplayAlerts = false;
+                excel.EnableEvents = false;
+                excel.AutomationSecurity = 3;
+                books = excel.Workbooks;
+                book = books.Open(path, 0, readOnly);
+                action(book);
+                if (!readOnly) book.Save();
+            }
+            finally
+            {
+                if ((object)book != null) { try { book.Close(false); } finally { Release((object)book); } }
+                Release((object)books);
+                if ((object)excel != null) { try { excel.Quit(); } finally { Release((object)excel); } }
+            }
         }
 
         private static void RunRejected(string enginePath, string template, string testRoot, string name, string unknownEvidence)
