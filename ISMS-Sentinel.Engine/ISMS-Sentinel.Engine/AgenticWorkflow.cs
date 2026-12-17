@@ -402,11 +402,9 @@ namespace ISMS_Sentinel.Engine
                 || evidence == null || evidence.Findings == null
                 || values == null || values.Values == null)
                 return Fail(state, "EVIDENCE_INVALID", "Proposal review cannot validate its artifacts.");
-
-            HashSet<string> evidenceIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (SystemEvidenceFinding finding in evidence.Findings)
-                if (finding != null && !string.IsNullOrWhiteSpace(finding.EvidenceId))
-                    evidenceIds.Add(finding.EvidenceId.Trim());
+            string provenanceError;
+            if (!SystemEvidenceValidation.Validate(evidence, state.ProjectRoot, out provenanceError))
+                return Fail(state, "EVIDENCE_INVALID", provenanceError);
 
             Dictionary<string, TemplateMappingField> mappingById =
                 new Dictionary<string, TemplateMappingField>(StringComparer.OrdinalIgnoreCase);
@@ -433,11 +431,11 @@ namespace ISMS_Sentinel.Engine
                 if (!mappingById.TryGetValue(id, out field)
                     || !valuesById.TryGetValue(id, out value)
                     || value.EvidenceIds == null
-                    || value.EvidenceIds.Count == 0)
+                    || (SystemEvidenceValidation.IsHumanInput(value)
+                        && !string.Equals(value.ReviewStatus, "pending_review", StringComparison.OrdinalIgnoreCase)))
                     return Fail(state, "EVIDENCE_INVALID", "A reviewed proposal is missing or unsupported.");
-                foreach (string evidenceId in value.EvidenceIds)
-                    if (!evidenceIds.Contains(evidenceId.Trim()))
-                        return Fail(state, "EVIDENCE_INVALID", "A reviewed proposal references unknown evidence.");
+                if (!SystemEvidenceValidation.HasValidEvidenceSource(field, value, evidence))
+                    return Fail(state, "EVIDENCE_INVALID", "A reviewed proposal has no valid, relevant source.");
                 value.ReviewStatus = "approved";
             }
 
@@ -538,18 +536,26 @@ namespace ISMS_Sentinel.Engine
             if (values.SchemaVersion != 1 || !values.Draft || values.Values == null)
                 return false;
 
-            HashSet<string> evidenceIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (SystemEvidenceFinding finding in evidence.Findings)
-                if (finding != null && !string.IsNullOrWhiteSpace(finding.EvidenceId))
-                    evidenceIds.Add(finding.EvidenceId.Trim());
+            string provenanceError;
+            if (!SystemEvidenceValidation.Validate(evidence, state.ProjectRoot, out provenanceError))
+                return false;
+
+            Dictionary<string, TemplateMappingField> mappingById =
+                new Dictionary<string, TemplateMappingField>(StringComparer.OrdinalIgnoreCase);
+            foreach (TemplateMappingField field in mapping.Fields)
+                if (field != null && !string.IsNullOrWhiteSpace(field.Id))
+                    mappingById[field.Id.Trim()] = field;
 
             foreach (IsmsFieldValue value in values.Values)
             {
-                if (value == null || value.EvidenceIds == null)
+                if (value == null || string.IsNullOrWhiteSpace(value.FieldId) || value.EvidenceIds == null)
                     return false;
-                foreach (string evidenceId in value.EvidenceIds)
-                    if (!evidenceIds.Contains(evidenceId.Trim()))
-                        return false;
+                TemplateMappingField field;
+                if (!mappingById.TryGetValue(value.FieldId, out field)
+                    || (SystemEvidenceValidation.IsHumanInput(value)
+                        && !string.Equals(value.ReviewStatus, "pending_review", StringComparison.OrdinalIgnoreCase))
+                    || !SystemEvidenceValidation.HasValidEvidenceSource(field, value, evidence))
+                    return false;
             }
             return true;
         }

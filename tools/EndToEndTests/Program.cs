@@ -47,11 +47,11 @@ namespace ISMS_Sentinel.EndToEndTests
                 string mapping = Path.Combine(root, "mapping.json");
                 string mappingHash = Sha(template);
                 File.WriteAllText(mapping,
-                    "{\"schemaVersion\":1,\"templateSha256\":\"" + mappingHash + "\",\"fields\":[{\"id\":\"system-name\",\"sheet\":\"Draft\",\"address\":\"A1\",\"label\":\"System Name\",\"classification\":\"SYSTEM_METADATA\",\"dataType\":\"text\",\"required\":true,\"evidenceSources\":[\"" + evidenceId + "\"],\"populationMethod\":\"MANUAL\",\"requiresApproval\":false,\"reviewStatus\":\"approved\"}]}",
+                    "{\"schemaVersion\":1,\"templateSha256\":\"" + mappingHash + "\",\"fields\":[{\"id\":\"system-name\",\"sheet\":\"Draft\",\"address\":\"A1\",\"label\":\"Programming Language\",\"classification\":\"SYSTEM_METADATA\",\"dataType\":\"text\",\"required\":true,\"evidenceSources\":[\"" + evidenceId + "\"],\"populationMethod\":\"MANUAL\",\"requiresApproval\":false,\"reviewStatus\":\"approved\"}]}",
                     new UTF8Encoding(false));
                 string values = Path.Combine(root, "field-values.json");
                 File.WriteAllText(values,
-                    "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"system-name\",\"proposedValue\":\"Approved system name\",\"dataType\":\"text\",\"evidenceIds\":[\"" + evidenceId + "\"],\"reviewStatus\":\"approved\"}]}",
+                    "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"system-name\",\"proposedValue\":\"C#\",\"dataType\":\"text\",\"evidenceIds\":[\"" + evidenceId + "\"],\"reviewStatus\":\"approved\"}]}",
                     new UTF8Encoding(false));
 
                 ProcessResult gate = Run(args[0], "workflow-start", project, template, mapping,

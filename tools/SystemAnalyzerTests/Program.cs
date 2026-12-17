@@ -46,6 +46,9 @@ namespace ISMS_Sentinel.SystemAnalyzerTests
 
         [DataMember(Name = "summary")]
         public string Summary { get; set; }
+
+        [DataMember(Name = "observedValue")]
+        public string ObservedValue { get; set; }
     }
 
     [DataContract]
@@ -117,6 +120,19 @@ namespace ISMS_Sentinel.SystemAnalyzerTests
                 AssertFinding(result, "Authentication or authorization API", "authentication_authorization_indicator", "observed");
                 AssertFinding(result, "Logging API", "logging_indicator", "observed");
                 AssertFinding(result, "Error-handling API", "error_handling_indicator", "observed");
+                AssertFinding(result, "Target framework metadata", "target_framework", "observed");
+                AssertObservedValue(result, "target_framework", "net8.0");
+                AssertFinding(result, "Project dependency declaration", "package_reference", "observed");
+                AssertFinding(result, "Controller declaration", "controller_definition", "observed");
+                AssertFinding(result, "Service declaration", "service_definition", "observed");
+                AssertFinding(result, "Conditional control-flow syntax", "conditional_branch", "observed");
+                AssertFinding(result, "Input-validation API", "input_validation_indicator", "observed");
+                AssertFinding(result, "Authorization declaration", "authorization_declaration", "observed");
+                AssertFinding(result, "Database parameter API", "parameterized_sql_indicator", "observed");
+                AssertFinding(result, "Database DDL statement", "database_ddl", "observed");
+                AssertFinding(result, "database migration", "database_migration", "inferred");
+                AssertFinding(result, "ORM model or context", "orm_model_indicator", "observed");
+                AssertFinding(result, "relationship declaration", "entity_relationship_indicator", "observed");
                 AssertSkipped(result, "sensitive_file_excluded");
                 AssertSkipped(result, "file_size_limit");
                 AssertSkipped(result, "generated_file");
@@ -166,23 +182,34 @@ namespace ISMS_Sentinel.SystemAnalyzerTests
 
         private static void CreateSyntheticProject(string projectRoot, string outsideTarget)
         {
-            WriteFile(projectRoot, "Demo.csproj", "<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include=\"Microsoft.AspNetCore.Mvc\" /></ItemGroup></Project>");
+            WriteFile(projectRoot, "Demo.csproj",
+                "<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>\n" +
+                "<ItemGroup><PackageReference Include=\"Microsoft.AspNetCore.Mvc\" /></ItemGroup></Project>");
             WriteFile(projectRoot, "src/DemoController.cs",
                 "using Microsoft.Data.SqlClient;\n" +
                 "using Microsoft.AspNetCore.Authorization;\n" +
                 "using Microsoft.AspNetCore.Mvc;\n" +
                 "using Microsoft.Extensions.Logging;\n" +
                 "[Authorize]\n" +
+                "[Required]\n" +
                 "[Route(\"api/demo\")]\n" +
                 "public sealed class DemoController : ControllerBase {\n" +
                 "  private readonly ILogger logger;\n" +
                 "  [HttpGet]\n" +
                 "  public IActionResult Get() {\n" +
+                "    if (ModelState.IsValid) { }\n" +
+                "    if (input == null) return BadRequest();\n" +
+                "    command.Parameters.Add(new SqlParameter(\"@id\", id));\n" +
                 "    try { using (var connection = new SqlConnection()) { } }\n" +
                 "    catch (Exception error) { logger.LogError(error, \"failure\"); throw; }\n" +
                 "  }\n" +
                 "}\n");
+            WriteFile(projectRoot, "src/DemoService.cs",
+                "public sealed class DemoService : IDemoService { }\n" +
+                "public class DemoContext : DbContext { public DbSet<Example> Items { get; set; } }\n" +
+                "modelBuilder.Entity<Example>().HasMany(x => x.Items).WithOne().HasForeignKey(x => x.Id);\n");
             WriteFile(projectRoot, "data/schema.sql", "CREATE TABLE Example (Id int NOT NULL);\n");
+            WriteFile(projectRoot, "data/Migrations/InitialMigration.cs", "public class InitialMigration {}\n");
             WriteFile(projectRoot, "web/routes.js", "app.get('/api/demo', handler);\n");
             WriteFile(projectRoot, "appsettings.json", "{\"ApiKey\":\"never-export-this-secret\"}");
             WriteFile(projectRoot, "src/SecretFixture.cs", "public sealed class SecretFixture { private string ApiKey = \"never-export-this-secret\"; }\n");
@@ -296,6 +323,14 @@ namespace ISMS_Sentinel.SystemAnalyzerTests
                     && finding.Summary.IndexOf(summary, StringComparison.OrdinalIgnoreCase) >= 0)
                     return;
             throw new InvalidOperationException("Expected evidence finding was not present: " + type);
+        }
+
+        private static void AssertObservedValue(AnalyzerResult result, string type, string expected)
+        {
+            foreach (AnalyzerFinding finding in result.Findings)
+                if (finding.FindingType == type && finding.ObservedValue == expected)
+                    return;
+            throw new InvalidOperationException("Expected safe observed metadata was not present: " + type);
         }
 
         private static void AssertSkipped(AnalyzerResult result, string reason)

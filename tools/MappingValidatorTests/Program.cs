@@ -35,6 +35,21 @@ namespace ISMS_Sentinel.MappingValidatorTests
         [DataMember(Name = "address")]
         public string Address { get; set; }
 
+        [DataMember(Name = "targetType", EmitDefaultValue = false)]
+        public string TargetType { get; set; }
+
+        [DataMember(Name = "shapeName", EmitDefaultValue = false)]
+        public string ShapeName { get; set; }
+
+        [DataMember(Name = "shapeType", EmitDefaultValue = false)]
+        public int? ShapeType { get; set; }
+
+        [DataMember(Name = "autoShapeType", EmitDefaultValue = false)]
+        public int? AutoShapeType { get; set; }
+
+        [DataMember(Name = "anchorAddress", EmitDefaultValue = false)]
+        public string AnchorAddress { get; set; }
+
         [DataMember(Name = "label")]
         public string Label { get; set; }
 
@@ -83,6 +98,35 @@ namespace ISMS_Sentinel.MappingValidatorTests
 
                 RunCase("valid-mapping", enginePath, templatePath, testRoot, valid, true);
 
+                TestMapping supportedDrawings = Clone(valid);
+                supportedDrawings.Fields.Add(NewShapeField("title-box", "Controls", "Title Box",
+                    17, null, "A3", "textBox", "MANUAL", "SYSTEM_METADATA", "approved"));
+                supportedDrawings.Fields.Add(NewShapeField("flow-node", "Controls", "Process Node",
+                    1, 61, "B3", "flowchartNode", "MANUAL", "SYSTEM_PROCESS", "approved"));
+                RunCase("textbox-and-flowchart-node", enginePath, templatePath, testRoot, supportedDrawings, true);
+
+                TestMapping duplicateShape = Clone(supportedDrawings);
+                TestField repeatedShape = CloneField(duplicateShape.Fields[2]);
+                repeatedShape.Id = "duplicate-shape";
+                duplicateShape.Fields.Add(repeatedShape);
+                RunCase("duplicate-shape-target", enginePath, templatePath, testRoot, duplicateShape, false);
+
+                TestMapping wrongShapeAnchor = Clone(supportedDrawings);
+                wrongShapeAnchor.Fields[2].AnchorAddress = "C3";
+                RunCase("wrong-shape-anchor", enginePath, templatePath, testRoot, wrongShapeAnchor, false);
+
+                TestMapping repeatedTitles = Clone(valid);
+                TestField secondTitle = NewField("second-title", "Controls", "A2", "MANUAL_INPUT", "MANUAL");
+                secondTitle.Label = "System Name";
+                repeatedTitles.Fields[0].Label = "System Name";
+                repeatedTitles.Fields.Add(secondTitle);
+                RunCase("distinct-repeated-title-targets", enginePath, templatePath, testRoot, repeatedTitles, true);
+
+                TestMapping unsupportedDrawing = Clone(valid);
+                unsupportedDrawing.Fields.Add(NewShapeField("unsupported-drawing", "Controls", "Process Node",
+                    1, null, "B3", "unsupportedShape", "NONE", "UNKNOWN", "pending_review"));
+                RunCase("explicit-unsupported-drawing-pending", enginePath, templatePath, testRoot, unsupportedDrawing, true);
+
                 TestMapping approved = Clone(valid);
                 foreach (TestField field in approved.Fields)
                     field.ReviewStatus = "approved";
@@ -123,7 +167,7 @@ namespace ISMS_Sentinel.MappingValidatorTests
                 multipleCells.Fields[0].Address = "A1:B1";
                 RunCase("multi-cell-target", enginePath, templatePath, testRoot, multipleCells, false);
 
-                Console.WriteLine("Tests passed: 10");
+                Console.WriteLine("Tests passed: 15");
                 return 0;
             }
             catch (Exception ex)
@@ -153,6 +197,10 @@ namespace ISMS_Sentinel.MappingValidatorTests
             dynamic staticCell = null;
             dynamic mergedRange = null;
             dynamic protectedCell = null;
+            dynamic titleAnchor = null;
+            dynamic titleBox = null;
+            dynamic nodeAnchor = null;
+            dynamic processNode = null;
             try
             {
                 excel = Activator.CreateInstance(excelType);
@@ -175,11 +223,23 @@ namespace ISMS_Sentinel.MappingValidatorTests
                 protectedCell = protectedSheet.Range("A1");
                 protectedCell.Locked = true;
                 protectedSheet.Protect();
+                titleAnchor = controls.Range("A3");
+                titleBox = controls.Shapes.AddTextbox(1, titleAnchor.Left, titleAnchor.Top, 120, 25);
+                titleBox.Name = "Title Box";
+                titleBox.TextFrame.Characters().Text = "Existing title";
+                nodeAnchor = controls.Range("B3");
+                processNode = controls.Shapes.AddShape(61, nodeAnchor.Left, nodeAnchor.Top, 120, 25);
+                processNode.Name = "Process Node";
+                processNode.TextFrame.Characters().Text = "Existing process";
                 workbook.SaveAs(path, 51);
             }
             finally
             {
                 Release((object)protectedCell);
+                Release((object)processNode);
+                Release((object)nodeAnchor);
+                Release((object)titleBox);
+                Release((object)titleAnchor);
                 Release((object)mergedRange);
                 Release((object)staticCell);
                 Release((object)formulaCell);
@@ -228,6 +288,31 @@ namespace ISMS_Sentinel.MappingValidatorTests
                 PopulationMethod = populationMethod,
                 RequiresApproval = true,
                 ReviewStatus = "pending_review"
+            };
+        }
+
+        private static TestField NewShapeField(string id, string sheet, string shapeName, int shapeType,
+            int? autoShapeType, string anchor, string targetType, string populationMethod,
+            string classification, string reviewStatus)
+        {
+            return new TestField
+            {
+                Id = id,
+                Sheet = sheet,
+                Address = string.Empty,
+                TargetType = targetType,
+                ShapeName = shapeName,
+                ShapeType = shapeType,
+                AutoShapeType = autoShapeType,
+                AnchorAddress = anchor,
+                Label = id,
+                Classification = classification,
+                DataType = "text",
+                Required = false,
+                EvidenceSources = new List<string>(),
+                PopulationMethod = populationMethod,
+                RequiresApproval = true,
+                ReviewStatus = reviewStatus
             };
         }
 

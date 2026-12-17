@@ -27,7 +27,7 @@ namespace ISMS_Sentinel.IsmsDocumentValidatorTests
                 string originalHash = ComputeSha256(template);
 
                 RunCase("valid-draft", args[0], template, testRoot, "valid", 0);
-                RunCase("missing-required", args[0], template, testRoot, "missing", 1);
+                RunCase("missing-required", args[0], template, testRoot, "missing", 2);
                 RunCase("changed-preservation", args[0], template, testRoot, "preservation", 1);
                 RunCase("wrong-evidence", args[0], template, testRoot, "evidence", 1);
                 RunCase("wrong-template-hash", args[0], template, testRoot, "hash", 1);
@@ -152,6 +152,10 @@ namespace ISMS_Sentinel.IsmsDocumentValidatorTests
             {
                 ModifyPreservationFixture(generated);
             }
+            else if (missing)
+            {
+                ModifyGeneratedValue(generated, "Original example");
+            }
             else
             {
                 ModifyGeneratedValue(generated, pending ? "Original example" : "Approved system name");
@@ -165,6 +169,12 @@ namespace ISMS_Sentinel.IsmsDocumentValidatorTests
             if (!File.Exists(Path.Combine(output, "validation-report.json"))
                 || !File.Exists(Path.Combine(output, "validation-report.md")))
                 throw new InvalidOperationException("Validation reports missing for " + name + ".");
+            string validationJson = File.ReadAllText(Path.Combine(output, "validation-report.json"));
+            if (!validationJson.Contains("\"sheetCoverage\"")
+                || !validationJson.Contains("\"pendingFieldReasons\""))
+                throw new InvalidOperationException("Per-sheet coverage and pending reasons were not reported.");
+            if (missing && !validationJson.Contains("required-missing"))
+                throw new InvalidOperationException("Missing required input was not reported as pending.");
             if (File.Exists(template + ".modified"))
                 throw new InvalidOperationException("Unexpected template sidecar.");
         }

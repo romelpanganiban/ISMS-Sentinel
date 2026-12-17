@@ -35,10 +35,10 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                 string fieldValues = Path.Combine(testRoot, "field-values.json");
                 string hash = Sha(template);
                 File.WriteAllText(mapping,
-                    "{\"schemaVersion\":1,\"templateSha256\":\"" + hash + "\",\"fields\":[{\"id\":\"system-name\",\"sheet\":\"Draft\",\"address\":\"A1\",\"label\":\"System Name\",\"classification\":\"SYSTEM_METADATA\",\"dataType\":\"text\",\"required\":true,\"evidenceSources\":[\"EV-000001\"],\"populationMethod\":\"MANUAL\",\"requiresApproval\":false,\"reviewStatus\":\"approved\"}]}",
+                    "{\"schemaVersion\":1,\"templateSha256\":\"" + hash + "\",\"fields\":[{\"id\":\"system-name\",\"sheet\":\"Draft\",\"address\":\"A1\",\"label\":\"Programming Language\",\"classification\":\"SYSTEM_METADATA\",\"dataType\":\"text\",\"required\":true,\"evidenceSources\":[\"EV-000001\"],\"populationMethod\":\"MANUAL\",\"requiresApproval\":false,\"reviewStatus\":\"approved\"}]}",
                     new UTF8Encoding(false));
                 File.WriteAllText(fieldValues,
-                    "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"system-name\",\"proposedValue\":\"Approved system name\",\"dataType\":\"text\",\"evidenceIds\":[\"EV-000001\"],\"reviewStatus\":\"approved\"}]}",
+                    "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"system-name\",\"proposedValue\":\"C#\",\"dataType\":\"text\",\"evidenceIds\":[\"EV-000001\"],\"reviewStatus\":\"approved\"}]}",
                     new UTF8Encoding(false));
 
                 RunCase("missing-mapping",
@@ -92,6 +92,8 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                     RunCase("successful-stage-sequence", success, 0);
                 }
 
+                RunHumanInputWorkflow(args[0], testRoot, projectRoot, template, output);
+
                 ProcessResult stale = Run(args[0], "workflow-start", projectRoot, template, mapping, Path.Combine(output, "stale"));
                 if (stale.ExitCode == 2)
                 {
@@ -128,7 +130,7 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                 RunCase("retry-limit", new ProcessResult { ExitCode = 1, Output = "Retry count: 0" }, 1);
                 RunCase("unchanged-target-template", new ProcessResult { ExitCode = 0, Output = "unchanged" }, 0);
 
-                Console.WriteLine("Tests passed: 18");
+                Console.WriteLine("Tests passed: 21");
                 return 0;
             }
             catch (Exception ex)
@@ -144,6 +146,72 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                 if (Directory.Exists(testRoot)) Directory.Delete(testRoot, true);
                 if (Directory.Exists(output)) Directory.Delete(output, true);
             }
+        }
+
+        private static void RunHumanInputWorkflow(string engine, string testRoot,
+            string projectRoot, string template, string output)
+        {
+            string mapping = Path.Combine(testRoot, "human-input-mapping.json");
+            string values = Path.Combine(testRoot, "human-input-values.json");
+            string templateHash = Sha(template);
+            WriteHumanInputMapping(mapping, templateHash, "MANUAL_INPUT");
+            File.WriteAllText(values,
+                "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"business-owner\",\"proposedValue\":\"Owner supplied\",\"dataType\":\"text\",\"evidenceIds\":[],\"sourceType\":\"human_input\",\"reviewStatus\":\"approved\"}]}",
+                new UTF8Encoding(false));
+            string selfApprovalOutput = Path.Combine(output, "human-input-self-approval");
+            ProcessResult selfApprovalStart = Run(engine, "workflow-start", projectRoot, template,
+                mapping, selfApprovalOutput);
+            if (selfApprovalStart.ExitCode != 2)
+                throw new InvalidOperationException("Human-input self-approval fixture did not start.");
+            ProcessResult selfApproval = Run(engine, "workflow-proposals",
+                FindState(selfApprovalOutput), values);
+            RunCase("human-input-self-approval-rejected", selfApproval, 1);
+
+            WriteHumanInputMapping(mapping, templateHash, "SYSTEM_METADATA");
+            File.WriteAllText(values,
+                "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"business-owner\",\"proposedValue\":\"Owner supplied\",\"dataType\":\"text\",\"evidenceIds\":[],\"sourceType\":\"human_input\",\"reviewStatus\":\"pending_review\"}]}",
+                new UTF8Encoding(false));
+            string misclassifiedOutput = Path.Combine(output, "human-input-misclassified");
+            ProcessResult misclassifiedStart = Run(engine, "workflow-start", projectRoot, template,
+                mapping, misclassifiedOutput);
+            if (misclassifiedStart.ExitCode != 2)
+                throw new InvalidOperationException("Misclassified human-input fixture did not start.");
+            ProcessResult misclassified = Run(engine, "workflow-proposals",
+                FindState(misclassifiedOutput), values);
+            RunCase("human-input-wrong-classification-rejected", misclassified, 1);
+
+            WriteHumanInputMapping(mapping, templateHash, "MANUAL_INPUT");
+            string validOutput = Path.Combine(output, "human-input-review");
+            ProcessResult validStart = Run(engine, "workflow-start", projectRoot, template, mapping, validOutput);
+            if (validStart.ExitCode != 2)
+                throw new InvalidOperationException("Human-input review fixture did not start.");
+            string state = FindState(validOutput);
+            ProcessResult submitted = Run(engine, "workflow-proposals", state, values);
+            if (submitted.ExitCode != 2)
+                throw new InvalidOperationException("Pending human input was rejected: " + submitted.Output);
+            string review = Path.Combine(testRoot, "human-input-review.json");
+            File.WriteAllText(review,
+                "{\"schemaVersion\":1,\"runId\":\"" + Extract(File.ReadAllText(state), "runId", false)
+                + "\",\"reviewedFieldIds\":[\"business-owner\"],\"reviewStatus\":\"approved\",\"reviewIdentity\":\"Test reviewer\"}",
+                new UTF8Encoding(false));
+            ProcessResult reviewed = Run(engine, "workflow-review-proposals", state, review);
+            if (reviewed.ExitCode != 2)
+                throw new InvalidOperationException("Human-input batch review failed: " + reviewed.Output);
+            string approvedValues = File.ReadAllText(Path.Combine(
+                Path.GetDirectoryName(state), "field-proposals.json"));
+            if (!approvedValues.Contains("\"reviewStatus\":\"approved\""))
+                throw new InvalidOperationException("Batch review did not approve the selected human input.");
+            RunCase("human-input-batch-review-and-hash-bound-approval",
+                Run(engine, "workflow-resume", state, CreateApproval(state, testRoot)), 0);
+        }
+
+        private static void WriteHumanInputMapping(string path, string templateHash, string classification)
+        {
+            File.WriteAllText(path,
+                "{\"schemaVersion\":1,\"templateSha256\":\"" + templateHash
+                + "\",\"fields\":[{\"id\":\"business-owner\",\"sheet\":\"Draft\",\"address\":\"A1\",\"label\":\"Business owner\",\"classification\":\""
+                + classification + "\",\"dataType\":\"text\",\"required\":true,\"evidenceSources\":[],\"populationMethod\":\"MANUAL\",\"requiresApproval\":true,\"reviewStatus\":\"approved\"}]}",
+                new UTF8Encoding(false));
         }
 
         private static void CreateFixture(string path)

@@ -39,9 +39,10 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
                 if (!string.Equals(ComputeSha256(template), originalHash, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("The original workbook hash changed.");
 
-                Console.WriteLine("PASS successful draft, direct approval gate, evidence, formula/protected/review/hash rejection");
-                Console.WriteLine("PASS missing-required, preservation and original unchanged");
-                Console.WriteLine("Tests passed: 10");
+                Console.WriteLine("PASS approved cell, text-box, flowchart-node replacements and drawing preservation");
+                Console.WriteLine("PASS direct approval gate, evidence, formula/protected/review/hash rejection");
+                Console.WriteLine("PASS missing-required pending status, preservation and original unchanged");
+                Console.WriteLine("Tests passed: 11");
                 return 0;
             }
             catch (Exception ex)
@@ -72,6 +73,12 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
             dynamic preserved = null;
             dynamic protectedSheet = null;
             dynamic protectedCell = null;
+            dynamic titleAnchor = null;
+            dynamic titleBox = null;
+            dynamic nodeAnchor = null;
+            dynamic processNode = null;
+            dynamic untouchedAnchor = null;
+            dynamic untouchedBox = null;
             try
             {
                 excel = Activator.CreateInstance(excelType);
@@ -94,10 +101,31 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
                 protectedCell = protectedSheet.Range("A1");
                 protectedCell.Locked = true;
                 protectedSheet.Protect();
+                titleAnchor = sheet.Range("A3");
+                titleBox = sheet.Shapes.AddTextbox(1, titleAnchor.Left, titleAnchor.Top, 140, 28);
+                titleBox.Name = "Title Box";
+                titleBox.TextFrame.Characters().Text = "Previous title";
+                titleBox.TextFrame.Characters().Font.Bold = true;
+                titleBox.TextFrame.Characters().Font.Size = 14;
+                titleBox.Fill.ForeColor.RGB = 16777215;
+                nodeAnchor = sheet.Range("B3");
+                processNode = sheet.Shapes.AddShape(61, nodeAnchor.Left, nodeAnchor.Top, 140, 28);
+                processNode.Name = "Flow Node";
+                processNode.TextFrame.Characters().Text = "Previous process";
+                untouchedAnchor = sheet.Range("A5");
+                untouchedBox = sheet.Shapes.AddTextbox(1, untouchedAnchor.Left, untouchedAnchor.Top, 140, 28);
+                untouchedBox.Name = "Untouched Box";
+                untouchedBox.TextFrame.Characters().Text = "Keep this drawing";
                 workbook.SaveAs(path, 51);
             }
             finally
             {
+                Release((object)untouchedBox);
+                Release((object)untouchedAnchor);
+                Release((object)processNode);
+                Release((object)nodeAnchor);
+                Release((object)titleBox);
+                Release((object)titleAnchor);
                 Release((object)protectedCell);
                 Release((object)protectedSheet);
                 Release((object)preserved);
@@ -164,7 +192,7 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
             string project = Path.Combine(caseRoot, "project");
             Directory.CreateDirectory(project);
             File.WriteAllText(Path.Combine(project, "Demo.cs"),
-                "public class Demo {}", new UTF8Encoding(false));
+                "public class Demo {\n if (true) { }\n}", new UTF8Encoding(false));
             string mapping = Path.Combine(caseRoot, "mapping.json");
             string evidence = Path.Combine(caseRoot, "evidence.json");
             string values = Path.Combine(caseRoot, "field-values.json");
@@ -195,6 +223,7 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
                 throw new InvalidOperationException("The success case did not publish a generation report.");
             if (!string.Equals(ComputeSha256(template), originalHash, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Successful generation changed the original template.");
+            VerifyGeneratedDrawings(drafts[0]);
 
             string approvedState = File.ReadAllText(state)
                 .Replace("\"status\":\"COMPLETED\"", "\"status\":\"APPROVED\"")
@@ -285,6 +314,16 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
             }
             if (result.ExitCode == 0)
                 throw new InvalidOperationException("Rejected workflow unexpectedly passed: " + name);
+            if (name == "missing-required")
+            {
+                if (result.ExitCode != 2)
+                    throw new InvalidOperationException("Missing required input did not remain pending for review.");
+                string[] pendingReports = Directory.GetFiles(output, "generation-report-*.json", SearchOption.AllDirectories);
+                if (pendingReports.Length != 1
+                    || !File.ReadAllText(pendingReports[0]).Contains("required-value-not-proposed"))
+                    throw new InvalidOperationException("Missing required input did not include a pending reason.");
+                return;
+            }
             if (Directory.Exists(output)
                 && Directory.GetFiles(output, "*-ISMS-DRAFT-*", SearchOption.AllDirectories).Length != 0)
                 throw new InvalidOperationException("Rejected case published a draft: " + name);
@@ -294,14 +333,66 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
         {
             string hash = ComputeSha256(template);
             File.WriteAllText(evidence,
-                "{\"schemaVersion\":1,\"analyzedAtUtc\":\"2026-12-14T00:00:00Z\",\"findings\":[{\"evidenceId\":\"EV-000001\",\"relativeFile\":\"src/Demo.cs\",\"lineStart\":1,\"lineEnd\":1,\"findingType\":\"project_manifest\",\"confidence\":\"observed\",\"status\":\"observed\",\"summary\":\"Project manifest\"}],\"skippedPaths\":[],\"coverage\":{\"filesScanned\":1,\"bytesScanned\":1,\"linesScanned\":1,\"skippedPathCount\":0,\"skippedListTruncated\":false,\"scanLimitReached\":false,\"findingsTruncated\":false,\"limitations\":[]}}",
+                "{\"schemaVersion\":1,\"analyzedAtUtc\":\"2026-12-14T00:00:00Z\",\"findings\":[{\"evidenceId\":\"EV-000001\",\"relativeFile\":\"src/Demo.cs\",\"lineStart\":0,\"lineEnd\":0,\"findingType\":\"language\",\"confidence\":\"medium\",\"status\":\"inferred\",\"summary\":\"C# source file identified by extension.\"},{\"evidenceId\":\"EV-000002\",\"relativeFile\":\"src/Demo.cs\",\"lineStart\":2,\"lineEnd\":2,\"findingType\":\"conditional_branch\",\"confidence\":\"low\",\"status\":\"observed\",\"summary\":\"Conditional control-flow syntax observed; business purpose is unknown.\"}],\"skippedPaths\":[],\"coverage\":{\"filesScanned\":1,\"bytesScanned\":1,\"linesScanned\":2,\"skippedPathCount\":0,\"skippedListTruncated\":false,\"scanLimitReached\":false,\"findingsTruncated\":false,\"limitations\":[]}}",
                 new UTF8Encoding(false));
             File.WriteAllText(mapping,
-                "{\"schemaVersion\":1,\"templateSha256\":\"" + hash + "\",\"fields\":[{\"id\":\"system-name\",\"sheet\":\"Draft\",\"address\":\"A1\",\"label\":\"System Name\",\"classification\":\"SYSTEM_METADATA\",\"dataType\":\"text\",\"required\":true,\"evidenceSources\":[\"EV-000001\"],\"populationMethod\":\"MANUAL\",\"requiresApproval\":false,\"reviewStatus\":\"approved\"}]}",
+                "{\"schemaVersion\":1,\"templateSha256\":\"" + hash + "\",\"fields\":[{\"id\":\"program-language\",\"sheet\":\"Draft\",\"address\":\"A1\",\"label\":\"Programming Language\",\"classification\":\"SYSTEM_METADATA\",\"dataType\":\"text\",\"required\":true,\"evidenceSources\":[\"EV-000001\"],\"populationMethod\":\"MANUAL\",\"requiresApproval\":false,\"reviewStatus\":\"approved\"},{\"id\":\"title-box\",\"sheet\":\"Draft\",\"address\":\"\",\"targetType\":\"textBox\",\"shapeName\":\"Title Box\",\"shapeType\":17,\"anchorAddress\":\"A3\",\"label\":\"Programming Language\",\"classification\":\"SYSTEM_METADATA\",\"dataType\":\"text\",\"required\":true,\"evidenceSources\":[\"EV-000001\"],\"populationMethod\":\"MANUAL\",\"requiresApproval\":false,\"reviewStatus\":\"approved\"},{\"id\":\"flow-node\",\"sheet\":\"Draft\",\"address\":\"\",\"targetType\":\"flowchartNode\",\"shapeName\":\"Flow Node\",\"shapeType\":1,\"autoShapeType\":61,\"anchorAddress\":\"B3\",\"label\":\"Process Step\",\"classification\":\"SYSTEM_PROCESS\",\"dataType\":\"text\",\"required\":true,\"evidenceSources\":[\"EV-000002\"],\"populationMethod\":\"MANUAL\",\"requiresApproval\":true,\"reviewStatus\":\"approved\"}]}",
                 new UTF8Encoding(false));
             File.WriteAllText(values,
-                "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"system-name\",\"proposedValue\":\"Approved system name\",\"dataType\":\"text\",\"evidenceIds\":[\"EV-000001\"],\"reviewStatus\":\"approved\"}]}",
+                "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"program-language\",\"proposedValue\":\"C#\",\"dataType\":\"text\",\"evidenceIds\":[\"EV-000001\"],\"reviewStatus\":\"approved\"},{\"fieldId\":\"title-box\",\"proposedValue\":\"C#\",\"dataType\":\"text\",\"evidenceIds\":[\"EV-000001\"],\"reviewStatus\":\"approved\"},{\"fieldId\":\"flow-node\",\"proposedValue\":\"Human-confirmed process step\",\"dataType\":\"text\",\"evidenceIds\":[\"EV-000002\"],\"reviewStatus\":\"approved\"}]}",
                 new UTF8Encoding(false));
+        }
+
+        private static void VerifyGeneratedDrawings(string path)
+        {
+            dynamic excel = null;
+            dynamic workbooks = null;
+            dynamic workbook = null;
+            dynamic sheet = null;
+            dynamic titleBox = null;
+            dynamic processNode = null;
+            dynamic untouchedBox = null;
+            try
+            {
+                excel = Activator.CreateInstance(Type.GetTypeFromProgID("Excel.Application"));
+                excel.Visible = false;
+                excel.DisplayAlerts = false;
+                excel.EnableEvents = false;
+                excel.AutomationSecurity = 3;
+                workbooks = excel.Workbooks;
+                workbook = workbooks.Open(path, 0, true);
+                sheet = workbook.Worksheets.Item("Draft");
+                titleBox = sheet.Shapes.Item("Title Box");
+                processNode = sheet.Shapes.Item("Flow Node");
+                untouchedBox = sheet.Shapes.Item("Untouched Box");
+                if ((string)titleBox.TextFrame.Characters().Text != "C#"
+                    || (string)processNode.TextFrame.Characters().Text != "Human-confirmed process step"
+                    || (string)untouchedBox.TextFrame.Characters().Text != "Keep this drawing")
+                    throw new InvalidOperationException("Drawing text was not replaced or preserved exactly.");
+                if (!(bool)titleBox.TextFrame.Characters().Font.Bold
+                    || Convert.ToDouble(titleBox.TextFrame.Characters().Font.Size) != 14)
+                    throw new InvalidOperationException("Text-box formatting changed during replacement.");
+            }
+            finally
+            {
+                Release((object)untouchedBox);
+                Release((object)processNode);
+                Release((object)titleBox);
+                Release((object)sheet);
+                if ((object)workbook != null)
+                {
+                    try { workbook.Close(false); }
+                    catch { }
+                    Release((object)workbook);
+                }
+                Release((object)workbooks);
+                if ((object)excel != null)
+                {
+                    try { excel.Quit(); }
+                    catch { }
+                    Release((object)excel);
+                }
+            }
         }
 
         private static void WriteRejectedInputs(string template, string caseRoot, string address,

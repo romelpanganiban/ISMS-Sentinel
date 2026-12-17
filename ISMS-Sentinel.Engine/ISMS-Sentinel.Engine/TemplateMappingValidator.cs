@@ -36,6 +36,21 @@ namespace ISMS_Sentinel.Engine
         [DataMember(Name = "address", IsRequired = true)]
         public string Address { get; set; }
 
+        [DataMember(Name = "targetType", IsRequired = false)]
+        public string TargetType { get; set; }
+
+        [DataMember(Name = "shapeName", IsRequired = false)]
+        public string ShapeName { get; set; }
+
+        [DataMember(Name = "shapeType", IsRequired = false)]
+        public int? ShapeType { get; set; }
+
+        [DataMember(Name = "autoShapeType", IsRequired = false)]
+        public int? AutoShapeType { get; set; }
+
+        [DataMember(Name = "anchorAddress", IsRequired = false)]
+        public string AnchorAddress { get; set; }
+
         [DataMember(Name = "label", IsRequired = true)]
         public string Label { get; set; }
 
@@ -138,6 +153,33 @@ namespace ISMS_Sentinel.Engine
                     try
                     {
                         worksheet = (Excel.Worksheet)sheets.get_Item(field.Sheet);
+                        if (!ExcelTarget.IsCell(field))
+                        {
+                            bool writableShape = IsWritable(field);
+                            string shapeError;
+                            if (!ExcelTarget.IsShape(field))
+                            {
+                                errors.Add("Field '" + field.Id + "' has an unsupported targetType.");
+                                continue;
+                            }
+                            if (!ExcelTarget.ValidateShape(worksheet, field, writableShape, out shapeError))
+                            {
+                                errors.Add(shapeError);
+                                continue;
+                            }
+
+                            if (writableShape)
+                            {
+                                if (string.Equals(field.Classification.Trim(), "STATIC_CONTENT", StringComparison.OrdinalIgnoreCase)
+                                    || string.Equals(field.Classification.Trim(), "FORMULA", StringComparison.OrdinalIgnoreCase))
+                                    errors.Add("Field '" + field.Id + "' declares static or formula drawing text as writable.");
+                                string shapeKey = ExcelTarget.GetIdentity(field, worksheet.Name, null);
+                                if (!writableTargets.Add(shapeKey))
+                                    errors.Add("Field '" + field.Id + "' duplicates a writable target.");
+                            }
+                            continue;
+                        }
+
                         try
                         {
                             target = worksheet.get_Range(field.Address.Trim(), Type.Missing);
@@ -166,8 +208,8 @@ namespace ISMS_Sentinel.Engine
                                 errors.Add("Field '" + field.Id + "' does not target its merged area's anchor cell.");
                         }
 
-                        string address = target.get_Address(true, true, Excel.XlReferenceStyle.xlA1, false, Type.Missing);
-                        string targetKey = worksheet.Name + "!" + address;
+                        string address = ExcelTarget.GetAddress(target);
+                        string targetKey = ExcelTarget.GetIdentity(field, worksheet.Name, address);
                         if (writable && !writableTargets.Add(targetKey))
                             errors.Add("Field '" + field.Id + "' duplicates a writable target.");
 
@@ -245,8 +287,30 @@ namespace ISMS_Sentinel.Engine
                     errors.Add("Field IDs must be unique: '" + field.Id + "'.");
                 if (string.IsNullOrWhiteSpace(field.Sheet))
                     errors.Add("Field '" + field.Id + "' must have a worksheet name.");
-                if (string.IsNullOrWhiteSpace(field.Address))
+                if (!string.IsNullOrWhiteSpace(field.TargetType)
+                    && !string.Equals(field.TargetType.Trim(), "cell", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(field.TargetType.Trim(), "textBox", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(field.TargetType.Trim(), "flowchartNode", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(field.TargetType.Trim(), "unsupportedShape", StringComparison.OrdinalIgnoreCase))
+                    errors.Add("Field '" + field.Id + "' has an unsupported targetType.");
+                if (ExcelTarget.IsCell(field) && string.IsNullOrWhiteSpace(field.Address))
                     errors.Add("Field '" + field.Id + "' must have a cell address.");
+                if (ExcelTarget.IsShape(field))
+                {
+                    if (string.IsNullOrWhiteSpace(field.ShapeName))
+                        errors.Add("Field '" + field.Id + "' must identify a shapeName.");
+                    if (!field.ShapeType.HasValue)
+                        errors.Add("Field '" + field.Id + "' must identify a shapeType.");
+                    if (string.IsNullOrWhiteSpace(field.AnchorAddress))
+                        errors.Add("Field '" + field.Id + "' must identify an anchorAddress.");
+                    if (string.Equals(ExcelTarget.GetTargetType(field), "flowchartNode", StringComparison.OrdinalIgnoreCase)
+                        && !field.AutoShapeType.HasValue)
+                        errors.Add("Field '" + field.Id + "' must identify an autoShapeType.");
+                    if (string.Equals(ExcelTarget.GetTargetType(field), "unsupportedShape", StringComparison.OrdinalIgnoreCase)
+                        && (IsWritable(field)
+                            || !string.Equals(field.ReviewStatus, "pending_review", StringComparison.OrdinalIgnoreCase)))
+                        errors.Add("Field '" + field.Id + "' unsupportedShape targets must be read-only and pending review.");
+                }
                 if (field.Label == null)
                     errors.Add("Field '" + field.Id + "' must have a label value (empty is allowed).");
                 if (string.IsNullOrWhiteSpace(field.Classification))
@@ -260,9 +324,12 @@ namespace ISMS_Sentinel.Engine
                 if (!string.Equals(field.ReviewStatus, "approved", StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(field.ReviewStatus, "pending_review", StringComparison.OrdinalIgnoreCase))
                     errors.Add("Field '" + field.Id + "' reviewStatus must be approved or pending_review.");
-                if (!string.IsNullOrWhiteSpace(field.Address)
+                if (ExcelTarget.IsCell(field) && !string.IsNullOrWhiteSpace(field.Address)
                     && (field.Address.IndexOf('!') >= 0 || field.Address.IndexOf('[') >= 0))
                     errors.Add("Field '" + field.Id + "' address must be a worksheet-local cell address.");
+                if (ExcelTarget.IsShape(field) && !string.IsNullOrWhiteSpace(field.AnchorAddress)
+                    && (field.AnchorAddress.IndexOf('!') >= 0 || field.AnchorAddress.IndexOf('[') >= 0))
+                    errors.Add("Field '" + field.Id + "' anchorAddress must be a worksheet-local cell address.");
             }
             return errors;
         }
@@ -280,7 +347,8 @@ namespace ISMS_Sentinel.Engine
         {
             int count = 0;
             foreach (TemplateMappingField field in mapping.Fields)
-                if (!string.Equals(field.ReviewStatus, "approved", StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(field.ReviewStatus, "approved", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(ExcelTarget.GetTargetType(field), "unsupportedShape", StringComparison.OrdinalIgnoreCase))
                     count++;
             return count;
         }

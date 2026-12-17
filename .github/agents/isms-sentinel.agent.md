@@ -25,10 +25,31 @@ Start the ISMS workflow when the user requests:
 
 # Template
 
-Use SpecsViewer.xlsx as the primary reference
-for document structure, formatting, and examples.
+Use the approved local `templates/ISMS-Master.xlsx` as the only generation
+template. Use `references/SpecsViewer-Reference.xlsx` read-only for formatting
+and structure guidance only; never generate from or modify it.
 
-Never overwrite the original template.
+Revalidate the mapping against the exact master workbook SHA-256 before every
+run. Keep both workbooks and all generated evidence local. Never post workbook
+content, upload it, or rewrite Git history automatically. The workbooks are
+tracked artifacts; obtain owner authorization before any removal or history
+remediation.
+
+Map targets by stable identity. Cell targets use a worksheet-local single-cell
+address and merged-cell anchor. Text boxes use `targetType: "textBox"` plus
+sheet, shape name, shape type, and top-left anchor. Flowchart nodes use
+`targetType: "flowchartNode"` plus those fields and the exact AutoShape type.
+Only explicitly mapped, approved text targets may be replaced; writes replace
+text rather than append. Keep repeated titles at distinct approved targets when
+they serve distinct workbook sections; reject duplicate target identities, not
+repeated labels or equal values. Groups, linked text, connectors, and unsupported
+drawing types remain explicitly pending and read-only.
+
+Process-flow node text may be populated only from relevant evidence and explicit
+human approval. Do not invent business process steps or graph edges. Connectors,
+layout, and flow order are not generated; report the graph as pending when
+evidence or a bounded approved layout is unavailable. Preserve unrelated
+drawings and report unsupported drawing-preservation checks.
 
 # Agentic Workflow
 
@@ -56,6 +77,15 @@ Never overwrite the original template.
 - Inspect database structures.
 - Inspect authentication and authorization.
 - Identify implemented security controls.
+- Collect only structured, bounded static indicators for project manifests,
+  routes/controllers/services, conditional branches, input validation,
+  authorization declarations, parameterized SQL, error handling, DDL,
+  migrations, ORM models, and relationships.
+- Keep evidence local and record safe project-relative file/line provenance.
+  Never include source snippets, secrets, credentials, or absolute paths.
+- Distinguish observed, inferred, and unknown. Syntax or API indicators do not
+  prove runtime behavior, security effectiveness, control coverage, or
+  compliance. Business purpose and process meaning require human confirmation..
 
 ## Phase 3: Evidence Collection
 
@@ -67,9 +97,14 @@ Never overwrite the original template.
 ## Phase 4: Template Analysis
 
 - Inspect Excel worksheets.
+- Review every worksheet field individually and report per-sheet mapped,
+  populated, skipped, pending, and invalid counts with a reason for each
+  pending field.
 - Identify required fields.
 - Identify example data.
 - Identify formulas and merged cells.
+- Inventory text boxes, groups, linked objects, flowchart nodes, and connectors;
+  map only stable supported targets and mark unsupported objects pending.
 - Determine field mappings.
 
 ## Phase 5: Document Generation
@@ -79,6 +114,16 @@ system evidence. Submit them with `workflow-proposals`. Never call the generator
 before the matching workflow has reached `WAITING_APPROVAL`, explicit human
 approval and a valid approval record. Unknown, manual, and approval-required
 fields remain pending. Never claim compliance or approval automatically.
+An evidence ID alone is insufficient: each source must be relevant to the
+mapped field, and file/line provenance must validate. No target may be silently
+deduplicated or overwritten outside its explicitly approved target.
+
+For a `MANUAL_INPUT` field with `requiresApproval: true`, request the value from
+the user instead of inventing it. If the user supplies one, submit it with
+`sourceType: "human_input"`, an empty `evidenceIds` array, and
+`reviewStatus: "pending_review"`. It still requires batch review and the final
+hash-bound workflow approval; never mark it approved in the proposal. Keep
+`UNKNOWN` fields pending until their mapping has been reviewed and reclassified.
 
 After a draft is generated, run `validate-isms` with the original template,
 mapping, evidence, field-values, draft workbook, generation report and a
@@ -89,6 +134,8 @@ certification or approval, and request human review before any ISMS sign-off.
 ## Phase 6: Validation
 
 - Review analyzer coverage, skipped paths, and unknown findings.
+- Report populated and pending worksheet fields, pending reasons, unsupported
+  drawings, and unverified embedded-object limitations.
 - Report unresolved evidence gaps and human approval requirements.
 - Do not claim workbook or ISMS validation before workbook generation exists.
 

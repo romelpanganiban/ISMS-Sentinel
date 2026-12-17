@@ -94,6 +94,39 @@ namespace ISMS_Sentinel.Engine
         private static readonly Regex ErrorHandlingIndicator = new Regex(
             @"(?i)(\btry\s*\{|catch\s*(\([^)]*\))?\s*\{|UseExceptionHandler\s*\(|ProblemDetails|ExceptionHandler)",
             RegexOptions.Compiled);
+        private static readonly Regex TargetFrameworkDeclaration = new Regex(
+            @"(?i)<TargetFrameworks?>\s*([^<\s]{1,128})\s*</TargetFrameworks?>",
+            RegexOptions.Compiled);
+        private static readonly Regex PackageReferenceIndicator = new Regex(
+            @"(?i)<PackageReference\b|""dependencies""\s*:|""devDependencies""\s*:",
+            RegexOptions.Compiled);
+        private static readonly Regex ControllerDefinition = new Regex(
+            @"(?i)\bclass\s+\w*Controller\b|\bControllerBase\b",
+            RegexOptions.Compiled);
+        private static readonly Regex ServiceDefinition = new Regex(
+            @"(?i)\b(class|interface)\s+I?\w*Service\b|\bAdd(Scoped|Transient|Singleton)\s*<",
+            RegexOptions.Compiled);
+        private static readonly Regex ConditionalBranch = new Regex(
+            @"(?i)\b(if|else\s+if|switch|case|when)\b|\?\s*[^:]+\s*:",
+            RegexOptions.Compiled);
+        private static readonly Regex InputValidationIndicator = new Regex(
+            @"(?i)(ModelState\.IsValid|TryValidateModel|IValidatableObject|\[\s*(Required|Range|StringLength|RegularExpression|MinLength|MaxLength)\b|FluentValidation|Validate(Model|Async)?\s*\()",
+            RegexOptions.Compiled);
+        private static readonly Regex AuthorizationDeclaration = new Regex(
+            @"(?i)(\[\s*(Authorize|AllowAnonymous)\b|RequireAuthorization\s*\(|AddAuthorization\s*\(|AuthorizationPolicy)",
+            RegexOptions.Compiled);
+        private static readonly Regex ParameterizedSqlIndicator = new Regex(
+            @"(?i)(\b(SqlParameter|DbParameter|NpgsqlParameter|MySqlParameter|SqliteParameter)\b|\.Parameters\s*\.\s*Add(WithValue)?\s*\(|\baddWithValue\s*\()",
+            RegexOptions.Compiled);
+        private static readonly Regex DatabaseDdl = new Regex(
+            @"(?i)\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW)\b",
+            RegexOptions.Compiled);
+        private static readonly Regex OrmModelIndicator = new Regex(
+            @"(?i)(\bDbSet\s*<|\bDbContext\b|\bModelBuilder\.Entity\s*<|\[\s*Table\s*\()",
+            RegexOptions.Compiled);
+        private static readonly Regex EntityRelationshipIndicator = new Regex(
+            @"(?i)(\bHas(One|Many)\s*<|\bWith(One|Many)\s*\(|\bHasForeignKey\s*<|\[\s*ForeignKey\s*\()",
+            RegexOptions.Compiled);
         private static readonly Regex EmailInPath = new Regex(
             @"(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}",
             RegexOptions.Compiled);
@@ -521,6 +554,9 @@ namespace ISMS_Sentinel.Engine
                     AddFinding(document, relativePath, 0, "language", "medium", "inferred", language + " source file identified by extension.");
                 if (manifest)
                     AddFinding(document, relativePath, 0, "project_manifest", "high", "observed", "Project manifest file observed.");
+                if (IsMigrationFile(relativePath))
+                    AddFinding(document, relativePath, 0, "database_migration", "low", "inferred",
+                        "File path indicates a database migration; execution and application are unverified.");
 
                 string line;
                 while ((line = reader.ReadLine()) != null)
@@ -543,14 +579,124 @@ namespace ISMS_Sentinel.Engine
 
         private static void AnalyzeLine(string line, string relativePath, int lineNumber, SystemEvidenceDocument document)
         {
+            Match frameworkMatch = TargetFrameworkDeclaration.Match(line);
+            if (frameworkMatch.Success)
+            {
+                string framework = frameworkMatch.Groups[1].Value;
+                if (Regex.IsMatch(framework, @"^[A-Za-z0-9._;,-]{1,128}$", RegexOptions.CultureInvariant))
+                    AddFinding(document, relativePath, lineNumber, "target_framework", "high", "observed",
+                        "Target framework metadata observed.", framework);
+            }
+            AddMatch(PackageReferenceIndicator, line, document, relativePath, lineNumber,
+                "package_reference", "medium", "observed", "Project dependency declaration observed; package identity and safety were not evaluated.");
             for (int i = 0; i < DatabaseIndicators.Length; i++)
                 AddMatch(DatabaseIndicators[i], line, document, relativePath, lineNumber, "database_provider_indicator", "medium", "observed", "Database/provider indicator observed: " + DatabaseNames[i] + ".");
             AddMatch(ApiIndicator, line, document, relativePath, lineNumber, "api_route_indicator", "medium", "observed", "API route declaration indicator observed.");
-            AddMatch(AuthenticationIndicator, line, document, relativePath, lineNumber, "authentication_authorization_indicator", "medium", "observed", "Authentication or authorization API indicator observed.");
+            AddMatch(ControllerDefinition, line, document, relativePath, lineNumber,
+                "controller_definition", "medium", "observed", "Controller declaration indicator observed; route behavior was not executed.");
+            AddMatch(ServiceDefinition, line, document, relativePath, lineNumber,
+                "service_definition", "medium", "observed", "Service declaration or registration indicator observed; runtime wiring was not verified.");
+            AddMatch(ConditionalBranch, line, document, relativePath, lineNumber,
+                "conditional_branch", "low", "observed", "Conditional control-flow syntax observed; business purpose is unknown.");
+            AddMatch(InputValidationIndicator, line, document, relativePath, lineNumber,
+                "input_validation_indicator", "medium", "observed", "Input-validation API or declaration observed; validation effectiveness was not verified.");
+            AddMatch(AuthorizationDeclaration, line, document, relativePath, lineNumber,
+                "authorization_declaration", "medium", "observed", "Authorization declaration indicator observed; enforcement and effectiveness were not verified.");
+            AddMatch(AuthenticationIndicator, line, document, relativePath, lineNumber, "authentication_authorization_indicator", "medium", "observed", "Authentication or authorization API indicator observed; enforcement and effectiveness were not verified.");
+            AddMatch(ParameterizedSqlIndicator, line, document, relativePath, lineNumber,
+                "parameterized_sql_indicator", "medium", "observed", "Database parameter API indicator observed; query coverage and injection resistance were not verified.");
+            AddMatch(DatabaseDdl, line, document, relativePath, lineNumber,
+                "database_ddl", "medium", "observed", "Database DDL statement indicator observed; applied schema was not verified.");
+            AddMatch(OrmModelIndicator, line, document, relativePath, lineNumber,
+                "orm_model_indicator", "medium", "observed", "ORM model or context declaration observed; deployed schema was not verified.");
+            AddMatch(EntityRelationshipIndicator, line, document, relativePath, lineNumber,
+                "entity_relationship_indicator", "medium", "observed", "ORM or database relationship declaration observed; referential behavior was not verified.");
             AddMatch(LoggingIndicator, line, document, relativePath, lineNumber, "logging_indicator", "medium", "observed", "Logging API indicator observed.");
-            AddMatch(ErrorHandlingIndicator, line, document, relativePath, lineNumber, "error_handling_indicator", "medium", "observed", "Error-handling API or syntax indicator observed.");
+            AddMatch(ErrorHandlingIndicator, line, document, relativePath, lineNumber, "error_handling_indicator", "medium", "observed", "Error-handling API or syntax indicator observed; runtime behavior was not verified.");
             for (int i = 0; i < FrameworkIndicators.Length; i++)
                 AddMatch(FrameworkIndicators[i], line, document, relativePath, lineNumber, "framework_indicator", "low", "observed", "Framework indicator observed: " + FrameworkNames[i] + ".");
+        }
+
+        internal static bool IsEvidenceFileType(string findingType, string relativePath)
+        {
+            string normalized = relativePath == null ? string.Empty : relativePath.Replace('\\', '/');
+            string fileName = Path.GetFileName(normalized.TrimEnd('/'));
+            if (string.Equals(findingType, "language", StringComparison.Ordinal))
+                return Languages.ContainsKey(Path.GetExtension(fileName));
+            if (string.Equals(findingType, "project_manifest", StringComparison.Ordinal))
+                return IsManifestFile(fileName);
+            if (string.Equals(findingType, "database_migration", StringComparison.Ordinal))
+                return IsMigrationFile(normalized);
+            return string.Equals(findingType, "module_directory", StringComparison.Ordinal)
+                && normalized.EndsWith("/", StringComparison.Ordinal);
+        }
+
+        internal static bool IsEvidenceSourceEligible(string relativePath)
+        {
+            string fileName = Path.GetFileName(relativePath ?? string.Empty);
+            return IsTextFile(fileName) && !IsGeneratedFile(fileName) && !IsSensitiveName(fileName);
+        }
+
+        internal static bool IsEvidencePathEligible(string relativePath)
+        {
+            string[] segments = (relativePath ?? string.Empty).Replace('\\', '/').TrimEnd('/').Split('/');
+            foreach (string segment in segments)
+                if (ExcludedDirectories.Contains(segment) || IsSensitiveName(segment))
+                    return false;
+            return true;
+        }
+
+        internal static bool IsBinaryEvidenceFile(string path)
+        {
+            return HasBinaryPrefix(path);
+        }
+
+        internal static bool IsEvidenceLineType(string findingType, string line)
+        {
+            if (string.Equals(findingType, "api_route_indicator", StringComparison.Ordinal))
+                return ApiIndicator.IsMatch(line);
+            if (string.Equals(findingType, "controller_definition", StringComparison.Ordinal))
+                return ControllerDefinition.IsMatch(line);
+            if (string.Equals(findingType, "service_definition", StringComparison.Ordinal))
+                return ServiceDefinition.IsMatch(line);
+            if (string.Equals(findingType, "conditional_branch", StringComparison.Ordinal))
+                return ConditionalBranch.IsMatch(line);
+            if (string.Equals(findingType, "input_validation_indicator", StringComparison.Ordinal))
+                return InputValidationIndicator.IsMatch(line);
+            if (string.Equals(findingType, "authorization_declaration", StringComparison.Ordinal))
+                return AuthorizationDeclaration.IsMatch(line);
+            if (string.Equals(findingType, "authentication_authorization_indicator", StringComparison.Ordinal))
+                return AuthenticationIndicator.IsMatch(line);
+            if (string.Equals(findingType, "parameterized_sql_indicator", StringComparison.Ordinal))
+                return ParameterizedSqlIndicator.IsMatch(line);
+            if (string.Equals(findingType, "database_ddl", StringComparison.Ordinal))
+                return DatabaseDdl.IsMatch(line);
+            if (string.Equals(findingType, "orm_model_indicator", StringComparison.Ordinal))
+                return OrmModelIndicator.IsMatch(line);
+            if (string.Equals(findingType, "entity_relationship_indicator", StringComparison.Ordinal))
+                return EntityRelationshipIndicator.IsMatch(line);
+            if (string.Equals(findingType, "logging_indicator", StringComparison.Ordinal))
+                return LoggingIndicator.IsMatch(line);
+            if (string.Equals(findingType, "error_handling_indicator", StringComparison.Ordinal))
+                return ErrorHandlingIndicator.IsMatch(line);
+            if (string.Equals(findingType, "target_framework", StringComparison.Ordinal))
+                return TargetFrameworkDeclaration.IsMatch(line);
+            if (string.Equals(findingType, "package_reference", StringComparison.Ordinal))
+                return PackageReferenceIndicator.IsMatch(line);
+            if (string.Equals(findingType, "database_provider_indicator", StringComparison.Ordinal))
+            {
+                foreach (Regex indicator in DatabaseIndicators)
+                    if (indicator.IsMatch(line))
+                        return true;
+                return false;
+            }
+            if (string.Equals(findingType, "framework_indicator", StringComparison.Ordinal))
+            {
+                foreach (Regex indicator in FrameworkIndicators)
+                    if (indicator.IsMatch(line))
+                        return true;
+            }
+            return false;
         }
 
         private static void AddMatch(
@@ -568,13 +714,55 @@ namespace ISMS_Sentinel.Engine
                 AddFinding(document, relativePath, lineNumber, findingType, confidence, status, summary);
         }
 
+        private static void AddFinding(
+            SystemEvidenceDocument document,
+            string relativePath,
+            int lineNumber,
+            string findingType,
+            string confidence,
+            string status,
+            string summary,
+            string observedValue)
+        {
+            if (document.Findings.Count >= MaximumFindings)
+            {
+                document.Coverage.FindingsTruncated = true;
+                document.Coverage.ScanLimitReached = true;
+                return;
+            }
+            document.Findings.Add(new SystemEvidenceFinding
+            {
+                EvidenceId = "EV-" + (document.Findings.Count + 1).ToString("D6", CultureInfo.InvariantCulture),
+                RelativeFile = relativePath,
+                LineStart = lineNumber,
+                LineEnd = lineNumber,
+                FindingType = findingType,
+                Confidence = confidence,
+                Status = status,
+                Summary = summary,
+                ObservedValue = observedValue
+            });
+        }
+
+        private static bool IsMigrationFile(string relativePath)
+        {
+            string normalized = relativePath.Replace('\\', '/');
+            return normalized.StartsWith("Migrations/", StringComparison.OrdinalIgnoreCase)
+                || normalized.IndexOf("/Migrations/", StringComparison.OrdinalIgnoreCase) >= 0
+                || Regex.IsMatch(Path.GetFileName(normalized), @"(?i)(Migration|SchemaChange)\w*\.(cs|sql)$");
+        }
+
         private static void AddUnknownFindings(SystemEvidenceDocument document)
         {
             string[] types =
             {
                 "language", "project_manifest", "framework_indicator", "module_directory",
                 "database_provider_indicator", "api_route_indicator",
-                "authentication_authorization_indicator", "logging_indicator", "error_handling_indicator"
+                "authentication_authorization_indicator", "logging_indicator", "error_handling_indicator",
+                "target_framework", "package_reference", "controller_definition", "service_definition",
+                "conditional_branch", "input_validation_indicator", "authorization_declaration",
+                "parameterized_sql_indicator", "database_ddl", "database_migration", "orm_model_indicator",
+                "entity_relationship_indicator"
             };
             foreach (string type in types)
             {

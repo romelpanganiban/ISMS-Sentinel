@@ -53,3 +53,64 @@ the run; any revised values require renewed human approval.
 
 Workflow state and reports are local and ignored by Git. A workflow stops at
 human approval and never declares compliance or certification.
+
+## Workbook Targets and Coverage
+
+The approved generation template is `templates/ISMS-Master.xlsx`. The
+`references/SpecsViewer-Reference.xlsx` workbook is read-only format guidance;
+it is never used as the output source. Mapping validation compares the supplied
+template hash with the mapping's `templateSha256`.
+
+Cell mappings continue to use `targetType: "cell"` (or omit `targetType`) and a
+single worksheet-local `address`. A supported text box or flowchart-node
+mapping must use its stable drawing identity:
+
+```json
+{
+  "targetType": "textBox",
+  "shapeName": "TextBox 1",
+  "shapeType": 17,
+  "anchorAddress": "D10",
+  "address": ""
+}
+```
+
+For `flowchartNode`, use `shapeType: 1` and include the exact Excel
+`autoShapeType` (flowchart-node types 60 through 79). Shape name, type, and
+top-left anchor are revalidated against the hashed workbook. `address` remains
+present in the schema but is empty for shape targets. Only approved mapped
+shape text is replaced; unrelated shape text, layout, and formatting are
+validated. Repeated labels or equal approved text at distinct targets remain
+separate fields; only duplicate target identities are rejected.
+
+Groups, linked text, connectors, and unrecognized drawings are not writable.
+Flowchart node text does not create, remove, or reroute connectors. Unsupported
+graph relationships and embedded drawing internals are explicitly reported for
+human review.
+
+Generation and validation reports provide counts per worksheet and a reason
+for every pending field. Missing required inputs remain pending and do not
+trigger fabricated values. Each proposed evidence reference must be relevant to
+the field classification/label; workflow submissions also validate project
+relative source paths and line ranges against the approved local target.
+
+Human-supplied values are allowed only for a mapping classified
+`MANUAL_INPUT` with `requiresApproval: true`. Mark these proposals with
+`sourceType: "human_input"`, an empty `evidenceIds` array, and
+`reviewStatus: "pending_review"`. Do not infer or auto-approve these values:
+the selected batch review must approve them, followed by the final hash-bound
+workflow approval. A human-input source on any other mapping, or one submitted
+as already approved, is rejected. `UNKNOWN` mappings remain pending until the
+mapping itself is reviewed and reclassified.
+
+Static evidence may identify manifests, framework declarations, routes,
+controllers/services, control-flow syntax, input-validation APIs,
+authorization declarations, parameter APIs, DDL, migrations, ORM models, and
+relationship declarations. These indicators do not prove execution,
+effectiveness, business meaning, database deployment, security controls, or
+compliance. Business process steps, objectives, dates, names, signatures, and
+schema details without verified evidence remain pending for human input.
+
+Both workbook files are currently tracked. Keep them local; do not post their
+content or rewrite repository history. Any removal or history remediation
+requires explicit owner authorization.

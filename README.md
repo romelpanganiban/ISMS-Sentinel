@@ -11,7 +11,8 @@ local language model, model training, or autonomous background service.
 - Microsoft Excel with Interop available
 - Visual Studio 2022 Build Tools or approved Visual Studio MSBuild
 - .NET Framework 4.8 developer targeting pack
-- Approved local `SpecsViewer.xlsx`
+- Approved local `templates/ISMS-Master.xlsx` generation template
+- Local `references/SpecsViewer-Reference.xlsx` read-only format reference
 - GitHub Copilot with the ISMS-Sentinel custom agent available
 
 ## Build
@@ -92,8 +93,17 @@ tools\EndToEndTests\bin\Debug\EndToEndTests.exe "ISMS-Sentinel.Engine\ISMS-Senti
 
 - Static analysis does not execute target code or prove compliance.
 - Workbook validation is structural and evidence-oriented, not certification.
-- Unsupported workbook features are reported rather than assumed valid.
-- `SpecsViewer.xlsx` may contain confidential company content and must not be
-  published. It is currently tracked in Git and requires authorized remediation.
+- Excel text boxes and supported flowchart-node text use explicit
+  `sheet/name/type/anchor` mappings. Linked shapes, groups, connectors, and
+  unverified embedded drawing internals remain read-only or require review.
+- Approved text replaces existing target text; duplicate target identities are
+  rejected while distinct repeated titles remain distinct.
+- Reports include per-worksheet coverage and pending reasons. Missing inputs
+  remain pending instead of being fabricated or force-completed.
+- Evidence records contain relative file/line provenance and sanitized
+  observations; the engine rejects irrelevant evidence for a mapped field.
+- `SpecsViewer-Reference.xlsx` and `ISMS-Master.xlsx` may contain confidential
+  company content. Keep both local. They are tracked in Git; removal or history
+  remediation requires owner authorization and is never performed automatically.
 - Synthetic tests do not replace actual approved-template smoke testing.
 - Live custom-agent approval is a human action and is never automated.
