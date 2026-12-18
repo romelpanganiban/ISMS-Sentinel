@@ -95,6 +95,36 @@ namespace ISMS_Sentinel.Engine
 
         [DataMember(Name = "fitChecks", Order = 11)]
         public List<IsmsFitCheck> FitChecks { get; set; }
+
+        [DataMember(Name = "mappedFieldCount", Order = 12)]
+        public int MappedFieldCount { get; set; }
+
+        [DataMember(Name = "skippedFieldCount", Order = 13)]
+        public int SkippedFieldCount { get; set; }
+
+        [DataMember(Name = "readbackMatchFieldCount", Order = 14)]
+        public int ReadbackMatchFieldCount { get; set; }
+
+        [DataMember(Name = "readbackMatchFieldIds", Order = 15)]
+        public List<string> ReadbackMatchFieldIds { get; set; }
+
+        [DataMember(Name = "errorIssueCount", Order = 16)]
+        public int ErrorIssueCount { get; set; }
+
+        [DataMember(Name = "reviewIssueCount", Order = 17)]
+        public int ReviewIssueCount { get; set; }
+
+        [DataMember(Name = "errorFieldIds", Order = 18)]
+        public List<string> ErrorFieldIds { get; set; }
+
+        [DataMember(Name = "reviewFieldIds", Order = 19)]
+        public List<string> ReviewFieldIds { get; set; }
+
+        [DataMember(Name = "workbookErrorIssueCount", Order = 20)]
+        public int WorkbookErrorIssueCount { get; set; }
+
+        [DataMember(Name = "workbookReviewIssueCount", Order = 21)]
+        public int WorkbookReviewIssueCount { get; set; }
     }
 
     internal static class IsmsDocumentValidator
@@ -134,7 +164,10 @@ namespace ISMS_Sentinel.Engine
                 Issues = new List<IsmsValidationIssue>(),
                 PendingFieldReasons = new List<IsmsPendingFieldReason>(),
                 SheetCoverage = new List<IsmsSheetCoverage>(),
-                FitChecks = new List<IsmsFitCheck>()
+                FitChecks = new List<IsmsFitCheck>(),
+                ReadbackMatchFieldIds = new List<string>(),
+                ErrorFieldIds = new List<string>(),
+                ReviewFieldIds = new List<string>()
             };
 
             ValidateDocumentInputs(template, mapping, evidence, values, generationReport, report);
@@ -208,6 +241,10 @@ namespace ISMS_Sentinel.Engine
             Console.WriteLine("Valid fields: " + report.ValidFieldCount);
             Console.WriteLine("Invalid fields: " + report.InvalidFieldCount);
             Console.WriteLine("Pending fields: " + report.PendingFieldCount);
+            Console.WriteLine("Skipped fields: " + report.SkippedFieldCount);
+            Console.WriteLine("Readback-matched fields (independent of fit): " + report.ReadbackMatchFieldCount);
+            Console.WriteLine("Error issues: " + report.ErrorIssueCount);
+            Console.WriteLine("Review issues: " + report.ReviewIssueCount);
             Console.WriteLine("Evidence references: " + report.EvidenceReferenceCount);
             Console.WriteLine("Status: " + report.Status);
 
@@ -303,7 +340,8 @@ namespace ISMS_Sentinel.Engine
         {
             if (mapping == null || mapping.Fields == null || values == null || values.Values == null)
             {
-                report.InvalidFieldCount++;
+                AddIssue(report, "ERROR", "field-values", null, null,
+                    "Mapped values could not be validated because mapping fields or proposed values are missing.");
                 return;
             }
 
@@ -330,9 +368,10 @@ namespace ISMS_Sentinel.Engine
 
             foreach (TemplateMappingField field in mapping.Fields)
             {
-                if (field == null || string.IsNullOrWhiteSpace(field.Id))
+                if (field == null || string.IsNullOrWhiteSpace(field.Id) || string.IsNullOrWhiteSpace(field.Sheet))
                 {
-                    report.InvalidFieldCount++;
+                    AddIssue(report, "ERROR", "mapping", null, null,
+                        "A mapping entry has no field ID or worksheet identity.");
                     continue;
                 }
 
@@ -341,7 +380,6 @@ namespace ISMS_Sentinel.Engine
                 bool writable = IsWritable(field);
                 if (string.Equals(ExcelTarget.GetTargetType(field), "unsupportedShape", StringComparison.OrdinalIgnoreCase))
                 {
-                    report.PendingFieldCount++;
                     AddIssue(report, "NEEDS_REVIEW", "unsupported-target", field.Id, null,
                         "Drawing target is explicitly unsupported and remains pending.");
                     continue;
@@ -352,12 +390,10 @@ namespace ISMS_Sentinel.Engine
 
                 if (!writable)
                 {
-                    report.ValidFieldCount++;
                     continue;
                 }
                 if (pending)
                 {
-                    report.PendingFieldCount++;
                     AddIssue(report, "NEEDS_REVIEW", "pending", field.Id,
                         hasValue && value.EvidenceIds != null ? value.EvidenceIds : new List<string>(),
                         "Field is pending review or approval.");
@@ -367,13 +403,11 @@ namespace ISMS_Sentinel.Engine
                 {
                     if (field.Required == true)
                     {
-                        report.PendingFieldCount++;
                         AddIssue(report, "NEEDS_REVIEW", "required-missing", field.Id, null,
                             "Required field has no approved proposal; human input is required.");
                     }
                     else
                     {
-                        report.PendingFieldCount++;
                         AddIssue(report, "NEEDS_REVIEW", "missing", field.Id, null, "Optional field has no proposed value.");
                     }
                     continue;
@@ -392,21 +426,18 @@ namespace ISMS_Sentinel.Engine
                 }
                 if (missingEvidence.Count > 0)
                 {
-                    report.InvalidFieldCount++;
                     AddIssue(report, "ERROR", "evidence", field.Id, missingEvidence,
                         "Approved value references unknown or missing evidence.");
                     continue;
                 }
                 if (!SystemEvidenceValidation.HasValidEvidenceSource(field, value, evidence))
                 {
-                    report.InvalidFieldCount++;
                     AddIssue(report, "ERROR", "evidence-relevance", field.Id, value.EvidenceIds,
                         "Evidence or human-input provenance does not support the mapped field.");
                     continue;
                 }
                 if (!IsValidTypedValue(value.ProposedValue, value.DataType))
                 {
-                    report.InvalidFieldCount++;
                     AddIssue(report, "ERROR", "value-type", field.Id, value.EvidenceIds,
                         "Unsupported or invalid proposed value type.");
                     continue;
@@ -435,7 +466,6 @@ namespace ISMS_Sentinel.Engine
                         string targetError;
                         if (!ExcelTarget.ValidateShape(worksheet, field, true, out targetError))
                         {
-                            report.InvalidFieldCount++;
                             AddIssue(report, "ERROR", "target", field.Id, value.EvidenceIds, targetError);
                             continue;
                         }
@@ -450,13 +480,12 @@ namespace ISMS_Sentinel.Engine
                     }
                     if (!string.Equals(draftText, value.ProposedValue, StringComparison.Ordinal))
                     {
-                        report.InvalidFieldCount++;
                         AddIssue(report, "ERROR", "value", field.Id, value.EvidenceIds,
                             "Generated value does not match the approved proposed value.");
                     }
                     else
                     {
-                        report.ValidFieldCount++;
+                        report.ReadbackMatchFieldIds.Add(field.Id.Trim());
                         IsmsFitCheck fit = ExcelTarget.IsCell(field)
                             ? fitInspector.CheckCell(field, target)
                             : fitInspector.CheckShape(field, shape, originalShape);
@@ -469,7 +498,6 @@ namespace ISMS_Sentinel.Engine
                 }
                 catch (Exception)
                 {
-                    report.InvalidFieldCount++;
                     AddIssue(report, "ERROR", "target", field.Id, value.EvidenceIds,
                         "Generated workbook target could not be validated.");
                 }
@@ -721,6 +749,30 @@ namespace ISMS_Sentinel.Engine
         private static void BuildCoverage(TemplateMapping mapping,
             IsmsGenerationReportForValidation generationReport, IsmsValidationReport report)
         {
+            HashSet<string> readbackMatches = new HashSet<string>(
+                report.ReadbackMatchFieldIds, StringComparer.OrdinalIgnoreCase);
+            report.ReadbackMatchFieldIds = new List<string>(readbackMatches);
+            report.ReadbackMatchFieldCount = readbackMatches.Count;
+            HashSet<string> errorFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> reviewFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (IsmsValidationIssue issue in report.Issues)
+            {
+                bool workbookIssue = string.IsNullOrWhiteSpace(issue.FieldId);
+                if (issue.Severity == "ERROR")
+                {
+                    report.ErrorIssueCount++;
+                    if (workbookIssue) report.WorkbookErrorIssueCount++;
+                    else errorFields.Add(issue.FieldId.Trim());
+                }
+                else if (issue.Severity == "NEEDS_REVIEW")
+                {
+                    report.ReviewIssueCount++;
+                    if (workbookIssue) report.WorkbookReviewIssueCount++;
+                    else reviewFields.Add(issue.FieldId.Trim());
+                }
+            }
+            report.ErrorFieldIds.AddRange(errorFields);
+            report.ReviewFieldIds.AddRange(reviewFields);
             if (mapping == null || mapping.Fields == null)
                 return;
 
@@ -752,37 +804,53 @@ namespace ISMS_Sentinel.Engine
                     coverageBySheet.Add(field.Sheet, coverage);
                 }
                 coverage.MappedFieldCount++;
+                bool pending = false;
                 if (HasIssue(report, field.Id, "ERROR"))
                     coverage.InvalidFieldCount++;
                 else if (HasIssue(report, field.Id, "NEEDS_REVIEW"))
                 {
                     coverage.PendingFieldCount++;
-                    if (!ContainsPendingReason(report, field.Id))
-                    {
-                        IsmsValidationIssue issue = FindPendingIssue(report, field.Id);
-                        report.PendingFieldReasons.Add(new IsmsPendingFieldReason
-                        {
-                            FieldId = field.Id,
-                            Sheet = field.Sheet,
-                            Reason = issue == null ? "Requires human review." : issue.Message
-                        });
-                    }
-                    else if (populated.Contains(field.Id.Trim()))
-                        coverage.PopulatedFieldCount++;
+                    pending = true;
                 }
+                else if (populated.Contains(field.Id.Trim()) && readbackMatches.Contains(field.Id.Trim()))
+                    coverage.PopulatedFieldCount++;
                 else if (skipped.Contains(field.Id.Trim()))
                     coverage.SkippedFieldCount++;
                 else
+                {
                     coverage.PendingFieldCount++;
+                    pending = true;
+                }
+                if (pending && !ContainsPendingReason(report, field.Id))
+                {
+                    IsmsValidationIssue issue = FindPendingIssue(report, field.Id);
+                    report.PendingFieldReasons.Add(new IsmsPendingFieldReason
+                    {
+                        FieldId = field.Id,
+                        Sheet = field.Sheet,
+                        Reason = issue == null
+                            ? "No independently verified population or reported skip outcome; requires human review."
+                            : issue.Message
+                    });
+                }
             }
             report.SheetCoverage.AddRange(coverageBySheet.Values);
+            foreach (IsmsSheetCoverage coverage in report.SheetCoverage)
+            {
+                report.MappedFieldCount += coverage.MappedFieldCount;
+                report.ValidFieldCount += coverage.PopulatedFieldCount;
+                report.InvalidFieldCount += coverage.InvalidFieldCount;
+                report.PendingFieldCount += coverage.PendingFieldCount;
+                report.SkippedFieldCount += coverage.SkippedFieldCount;
+            }
         }
 
         private static bool HasIssue(IsmsValidationReport report, string fieldId, string severity)
         {
             foreach (IsmsValidationIssue issue in report.Issues)
                 if (string.Equals(issue.Severity, severity, StringComparison.Ordinal)
-                    && string.Equals(issue.FieldId, fieldId, StringComparison.OrdinalIgnoreCase))
+                    && string.Equals(issue.FieldId == null ? null : issue.FieldId.Trim(),
+                        fieldId.Trim(), StringComparison.OrdinalIgnoreCase))
                     return true;
             return false;
         }
@@ -860,8 +928,8 @@ namespace ISMS_Sentinel.Engine
 
         private static void SetStatus(IsmsValidationReport report)
         {
-            bool invalid = false;
-            bool needsReview = false;
+            bool invalid = report.InvalidFieldCount > 0;
+            bool needsReview = report.PendingFieldCount > 0;
             foreach (IsmsValidationIssue issue in report.Issues)
             {
                 if (issue.Severity == "ERROR")
@@ -930,11 +998,20 @@ namespace ISMS_Sentinel.Engine
             markdown.AppendLine("- Valid fields: " + report.ValidFieldCount);
             markdown.AppendLine("- Invalid fields: " + report.InvalidFieldCount);
             markdown.AppendLine("- Pending fields: " + report.PendingFieldCount);
+            markdown.AppendLine("- Skipped fields: " + report.SkippedFieldCount);
+            markdown.AppendLine("- Mapped fields: " + report.MappedFieldCount);
+            markdown.AppendLine("- Readback-matched fields (independent of fit): " + report.ReadbackMatchFieldCount);
+            markdown.AppendLine("- Error issues: " + report.ErrorIssueCount
+                + "; distinct affected field IDs: " + report.ErrorFieldIds.Count
+                + "; workbook-level issues: " + report.WorkbookErrorIssueCount);
+            markdown.AppendLine("- Review issues: " + report.ReviewIssueCount
+                + "; distinct affected field IDs: " + report.ReviewFieldIds.Count
+                + "; workbook-level issues: " + report.WorkbookReviewIssueCount);
             markdown.AppendLine("- Evidence references: " + report.EvidenceReferenceCount);
             markdown.AppendLine();
             markdown.AppendLine("## Worksheet coverage");
             markdown.AppendLine();
-            markdown.AppendLine("| Worksheet | Mapped | Populated | Skipped | Pending | Invalid |");
+            markdown.AppendLine("| Worksheet | Mapped | Verified populated | Skipped | Pending | Invalid |");
             markdown.AppendLine("|---|---:|---:|---:|---:|---:|");
             foreach (IsmsSheetCoverage sheet in report.SheetCoverage)
                 markdown.AppendLine("| " + sheet.Sheet + " | " + sheet.MappedFieldCount

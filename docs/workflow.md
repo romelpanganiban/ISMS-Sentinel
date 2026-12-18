@@ -147,6 +147,35 @@ this is not an omitted value or permission to release. Per-sheet validation
 coverage prioritizes errors and pending reviews over successful value readback.
 Readback counts alone do not establish layout validity.
 
+Validation summaries use exclusive mapped-field outcomes, evaluated after all
+field and workbook checks: field-scoped `ERROR` / invalid, then
+`NEEDS_REVIEW` / pending, then verified populated, then reported skipped,
+otherwise pending. A populated outcome requires both the generation report's
+populated ID and an independently matching approved-value readback, with no
+field-scoped error or review issue. An existing pending reason does not change
+this precedence. Worksheet identities retain their exact whitespace.
+
+In validation JSON, `validFieldCount` is the sum of per-sheet
+`populatedFieldCount` (verified populated fields), not all readbacks or skipped
+fields. `mappedFieldCount` equals `validFieldCount + invalidFieldCount +
+pendingFieldCount + skippedFieldCount`; the same exclusive identity holds
+within each worksheet. Only mapping entries with a field ID and worksheet
+identity enter these buckets; malformed entries remain explicit workbook-level
+errors. Pending outcomes always have a reason and keep status at least
+`NEEDS_REVIEW`, even without a field issue.
+
+`readbackMatchFieldCount` and `readbackMatchFieldIds` independently record exact
+approved-value matches, including fields whose content fit failed or remains
+unverified. They do not certify layout, print fit, or release readiness.
+`errorIssueCount` / `reviewIssueCount` count all findings, while
+`errorFieldIds` / `reviewFieldIds` identify distinct affected field IDs.
+Multiple findings on a field do not multiply its exclusive outcome; a field
+may appear in both affected-ID lists but has only the invalid outcome.
+Findings without a field ID remain unchanged and are counted separately as
+`workbookErrorIssueCount` / `workbookReviewIssueCount`. They can make overall
+status invalid or review-pending without inventing invalid mapped fields.
+These summary properties are additive to validation report schema version 1.
+
 Geometry reads activate the owning workbook and worksheet. Validation also
 isolates the original and generated workbooks in dedicated Excel instances
 and closes measurement workbooks before preservation checks, avoiding
@@ -154,6 +183,8 @@ cross-workbook coordinate context. Geometry signatures remain exact: no
 tolerance, rounding or suppressed unsupported-object findings is introduced.
 Changed geometry and content-fit findings can refer to the same field and
 must not be counted as independent defects.
+Hidden worksheets cannot be activated by this stabilization path and require
+separate compatibility review; worksheets are never silently unhidden.
 
 Standalone `validate-isms` can revalidate an existing failed draft into a new
 output directory without changing the draft, original reports, workflow state
