@@ -322,12 +322,15 @@ namespace ISMS_Sentinel.Engine
         public static bool HasValidEvidenceSource(TemplateMappingField field, IsmsFieldValue value,
             SystemEvidenceDocument evidence)
         {
+            if (field != null && WorkbookDiagram.IsTarget(field) && IsHumanInput(value))
+                return false;
             if (IsHumanInput(value))
                 return IsValidHumanInput(field, value);
             if (!string.IsNullOrWhiteSpace(value == null ? null : value.SourceType)
                 && !string.Equals(value.SourceType, "system_evidence", StringComparison.OrdinalIgnoreCase))
                 return false;
-            return value != null && AreRelevant(field, value.EvidenceIds, evidence);
+            return value != null && AreRelevant(field, value.EvidenceIds, evidence)
+                && (!WorkbookDiagram.IsTarget(field) || WorkbookDiagram.HasValidGraph(field, value));
         }
 
         private static bool IsOneOf(string value, params string[] choices)

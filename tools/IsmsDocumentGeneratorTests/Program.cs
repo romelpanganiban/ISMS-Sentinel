@@ -14,9 +14,10 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
         [STAThread]
         private static int Main(string[] args)
         {
-            if (args.Length != 1 || !File.Exists(args[0]))
+            if (args.Length < 1 || args.Length > 2 || !File.Exists(args[0])
+                || (args.Length == 2 && args[1] != "--diagram"))
             {
-                Console.Error.WriteLine("Usage: IsmsDocumentGeneratorTests.exe <engine-path>");
+                Console.Error.WriteLine("Usage: IsmsDocumentGeneratorTests.exe <engine-path> [--diagram]");
                 return 2;
             }
 
@@ -27,6 +28,11 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
                 Directory.CreateDirectory(testRoot);
                 CreateFixture(template);
                 string originalHash = ComputeSha256(template);
+                if (args.Length == 2)
+                {
+                    RunDiagramCases(args[0], template, testRoot, originalHash);
+                    return 0;
+                }
 
                 RunSuccess(args[0], template, testRoot, originalHash);
                 RunUnapprovedDirect(args[0], template, testRoot);
@@ -63,6 +69,122 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
                     Directory.Delete(testRoot + "-output", true);
             }
         }
+
+            private static void RunDiagramCases(string engine, string template, string root, string templateHash)
+            {
+                string project = Path.Combine(root, "project");
+                string output = Path.Combine(root + "-output", "diagram");
+                Directory.CreateDirectory(project);
+                File.WriteAllText(Path.Combine(project, "Demo.cs"), "public class Demo {\n if (true) { }\n}");
+                string mapping = Path.Combine(root, "diagram-mapping.json");
+                const string region = "B8:L34";
+                string mappingJson = "{\"schemaVersion\":1,\"templateSha256\":\"" + templateHash
+                    + "\",\"fields\":[{\"id\":\"diagram\",\"sheet\":\"Draft\",\"address\":\"" + region
+                    + "\",\"targetType\":\"diagram\",\"label\":\"Process diagram\",\"classification\":\"SYSTEM_PROCESS\","
+                    + "\"dataType\":\"text\",\"required\":true,\"evidenceSources\":[\"EV-000002\"],"
+                    + "\"populationMethod\":\"DIAGRAM_INSERT\",\"requiresApproval\":true,\"reviewStatus\":\"approved\"}]}";
+                File.WriteAllText(mapping, mappingJson);
+                foreach (string invalidTarget in new[] { "B2:L34", "B8:D10" })
+                {
+                    string invalid = Path.Combine(root, invalidTarget.Replace(':', '-') + ".json");
+                    File.WriteAllText(invalid, mappingJson.Replace(region, invalidTarget));
+                    ProcessResult blocked = RunWorkflow(engine, "validate-map", template, invalid);
+                    string reason = invalidTarget == "B2:L34" ? "overlaps an existing object" : "too small";
+                    if (blocked.ExitCode != 1 || !blocked.Output.Contains(reason))
+                        throw new InvalidOperationException("Unsafe target was not rejected: " + blocked.Output);
+                }
+                string replacement = Path.Combine(root, "replacement.json");
+                File.WriteAllText(replacement, mappingJson.Replace("\"targetType\":\"diagram\"",
+                    "\"targetType\":\"diagram\",\"shapeName\":\"Flow Node\""));
+                if (RunWorkflow(engine, "validate-map", template, replacement).ExitCode != 1)
+                    throw new InvalidOperationException("Replacement request was accepted.");
+                Console.WriteLine("PASS undersized, occupied and replacement targets rejected");
+
+                const string citation = "\"evidenceIds\":[\"EV-000002\"]";
+                string graph = "{\"nodes\":["
+                    + "{\"id\":\"start\",\"kind\":\"start\",\"label\":\"Start\",\"row\":0,\"column\":1," + citation + "},"
+                    + "{\"id\":\"check\",\"kind\":\"decision\",\"label\":\"Request valid?\",\"row\":1,\"column\":1," + citation + "},"
+                    + "{\"id\":\"reject\",\"kind\":\"end\",\"label\":\"Reject\",\"row\":2,\"column\":0," + citation + "},"
+                    + "{\"id\":\"accept\",\"kind\":\"end\",\"label\":\"Accept\",\"row\":2,\"column\":2," + citation + "}],\"edges\":["
+                    + "{\"from\":\"start\",\"to\":\"check\",\"label\":\"\"," + citation + "},"
+                    + "{\"from\":\"check\",\"to\":\"reject\",\"label\":\"No\"," + citation + "},"
+                    + "{\"from\":\"check\",\"to\":\"accept\",\"label\":\"Yes\"," + citation + "}]}";
+                Func<string, string> proposal = content => "{\"schemaVersion\":1,\"draft\":true,\"values\":["
+                    + "{\"fieldId\":\"diagram\",\"proposedValue\":\"" + content.Replace("\"", "\\\"") + "\","
+                    + "\"dataType\":\"text\",\"reviewStatus\":\"pending_review\"," + citation + "}]}";
+                string values = Path.Combine(root, "diagram-values.json");
+                string invalidOutput = Path.Combine(root + "-output", "invalid-graph");
+                RequireExit(2, RunWorkflow(engine, "workflow-start", project, template, mapping, invalidOutput));
+                File.WriteAllText(values, proposal(graph.Replace("\"to\":\"accept\"", "\"to\":\"missing\"")));
+                RequireExit(1, RunWorkflow(engine, "workflow-proposals", FindWorkflowState(invalidOutput), values));
+                Console.WriteLine("PASS graph with missing endpoint rejected before approval");
+
+                RequireExit(2, RunWorkflow(engine, "workflow-start", project, template, mapping, output));
+                string state = FindWorkflowState(output);
+                File.WriteAllText(values, proposal(graph));
+                RequireExit(2, RunWorkflow(engine, "workflow-proposals", state, values));
+                string runId = Path.GetFileName(Path.GetDirectoryName(state)).Substring("workflow-".Length);
+                string review = Path.Combine(root, "review.json");
+                File.WriteAllText(review, "{\"schemaVersion\":1,\"runId\":\"" + runId
+                    + "\",\"reviewStatus\":\"approved\",\"reviewedFieldIds\":[\"diagram\"]}");
+                RequireExit(2, RunWorkflow(engine, "workflow-review-proposals", state, review));
+                string run = Path.GetDirectoryName(state);
+                string evidence = Path.Combine(run, "system-evidence", "system-evidence.json");
+                string reviewedValues = Path.Combine(run, "field-proposals.json");
+                string approval = CreateWorkflowApproval(state, root);
+                string reviewedGraph = File.ReadAllText(reviewedValues);
+                string staleOutput = Path.Combine(root + "-output", "stale");
+                string staleFiles = Path.Combine(root, "stale");
+                Directory.CreateDirectory(staleFiles);
+                RequireExit(2, RunWorkflow(engine, "workflow-start", project, template, mapping, staleOutput));
+                string staleState = FindWorkflowState(staleOutput);
+                RequireExit(2, RunWorkflow(engine, "workflow-proposals", staleState, values));
+                string staleApproval = CreateWorkflowApproval(staleState, staleFiles);
+                File.AppendAllText(Path.Combine(Path.GetDirectoryName(staleState), "field-proposals.json"), " ");
+                ProcessResult staleResult = RunWorkflow(engine, "workflow-resume", staleState, staleApproval);
+                RequireExit(1, staleResult);
+                if (!File.ReadAllText(staleState).Contains("STALE_RESUME")
+                    || Directory.GetFiles(staleOutput, "*.xlsx", SearchOption.AllDirectories).Length != 0)
+                    throw new InvalidOperationException("Stale diagram approval did not fail before generation.");
+                RequireExit(0, RunWorkflow(engine, "workflow-resume", state, approval));
+                string draftDirectory = Path.Combine(run, "draft");
+                string draft = Directory.GetFiles(draftDirectory, "*.xlsx")[0];
+                string generationReport = Directory.GetFiles(draftDirectory, "generation-report-*.json")[0];
+                string validation = File.ReadAllText(Path.Combine(run, "validation", "validation-report.json"));
+                if (!validation.Contains("\"readbackMatchFieldIds\":[\"diagram\"]")
+                    || !validation.Contains("\"errorIssueCount\":0") || ComputeSha256(template) != templateHash)
+                    throw new InvalidOperationException("Saved diagram, existing workbook objects or master fidelity was not verified.");
+                Console.WriteLine("PASS approved inserted diagram readback, unrelated drawing preservation and unchanged template");
+
+                string changedValues = Path.Combine(root, "changed-values.json");
+                File.WriteAllText(changedValues, reviewedGraph.Replace("Request valid?", "Request changed?"));
+                string changedMapping = Path.Combine(root, "changed-mapping.json");
+                File.WriteAllText(changedMapping, mappingJson.Replace(region, "B9:L35"));
+                string missingPicture = Path.Combine(root, "missing.xlsx");
+                File.Copy(draft, missingPicture);
+                EditWorkbook(missingPicture, book => book.Worksheets.Item("Draft").Shapes.Item("ISMS Approved Process Diagram").Delete());
+                string croppedPicture = Path.Combine(root, "cropped.xlsx");
+                File.Copy(draft, croppedPicture);
+                EditWorkbook(croppedPicture, book =>
+                    book.Worksheets.Item("Draft").Shapes.Item("ISMS Approved Process Diagram").PictureFormat.CropLeft = 24);
+                foreach (var test in new[] { Tuple.Create(mapping, changedValues, draft),
+                    Tuple.Create(changedMapping, reviewedValues, draft), Tuple.Create(mapping, reviewedValues, missingPicture),
+                    Tuple.Create(mapping, reviewedValues, croppedPicture) })
+                {
+                    string validationDir = Path.Combine(root, Guid.NewGuid().ToString("N"));
+                    RequireExit(1, RunWorkflow(engine, "validate-isms", template, test.Item1, evidence, test.Item2,
+                        test.Item3, generationReport, validationDir));
+                    if (!File.ReadAllText(Path.Combine(validationDir, "validation-report.json")).Contains("\"category\":\"diagram-readback\""))
+                        throw new InvalidOperationException("Independent validator did not report the diagram mismatch.");
+                }
+                Console.WriteLine("PASS changed approval inputs and changed graph, moved target, missing or cropped artwork rejected");
+            }
+
+            private static void RequireExit(int expected, ProcessResult result)
+            {
+                if (result.ExitCode != expected)
+                    throw new InvalidOperationException("Expected exit " + expected + ", got " + result.ExitCode + ": " + result.Output);
+            }
 
         private static void CreateFixture(string path)
         {

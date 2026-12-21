@@ -203,7 +203,7 @@ namespace ISMS_Sentinel.Engine
                 fitInspector = new ExcelFitInspector(books);
 
                 ValidateWorkbookStructure(originalSheets, generatedSheets, report);
-                ValidateApprovedValues(originalSheets, generatedSheets, mapping, evidence, values, report, fitInspector);
+                ValidateApprovedValues(originalSheets, generatedSheets, mapping, evidence, values, report, fitInspector, generated);
                 fitInspector.Dispose();
                 fitInspector = null;
                 ValidatePreservation(originalSheets, generatedSheets, mapping, values, generationReport, report);
@@ -336,7 +336,7 @@ namespace ISMS_Sentinel.Engine
 
         private static void ValidateApprovedValues(Excel.Sheets original, Excel.Sheets generated,
             TemplateMapping mapping, SystemEvidenceDocument evidence, IsmsFieldValuesDocument values,
-            IsmsValidationReport report, ExcelFitInspector fitInspector)
+            IsmsValidationReport report, ExcelFitInspector fitInspector, string generatedPath)
         {
             if (mapping == null || mapping.Fields == null || values == null || values.Values == null)
             {
@@ -454,6 +454,17 @@ namespace ISMS_Sentinel.Engine
                 try
                 {
                     worksheet = (Excel.Worksheet)generated.get_Item(field.Sheet);
+                    if (WorkbookDiagram.IsTarget(field))
+                    {
+                        originalWorksheet = (Excel.Worksheet)original.get_Item(field.Sheet);
+                        WorkbookDiagram.CheckTarget(originalWorksheet, field);
+                        if (WorkbookDiagram.Matches(worksheet, field, value, generatedPath))
+                            report.ReadbackMatchFieldIds.Add(field.Id.Trim());
+                        else
+                            AddIssue(report, "ERROR", "diagram-readback", field.Id, value.EvidenceIds,
+                                "The approved diagram picture, graph, or placement does not match.");
+                        continue;
+                    }
                     string draftText;
                     if (ExcelTarget.IsCell(field))
                     {
@@ -642,11 +653,13 @@ namespace ISMS_Sentinel.Engine
                     generatedSheet = (Excel.Worksheet)generated[i];
                     originalShapes = originalSheet.Shapes;
                     generatedShapes = generatedSheet.Shapes;
-                    if (originalShapes.Count != generatedShapes.Count)
+                    int approvedInsertions = mapping?.Fields?.FindAll(field => field != null
+                        && WorkbookDiagram.IsTarget(field) && field.Sheet == originalSheet.Name
+                        && field.Id != null && report.ReadbackMatchFieldIds.Contains(field.Id.Trim())).Count ?? 0;
+                    if (originalShapes.Count + approvedInsertions != generatedShapes.Count)
                     {
                         AddIssue(report, "ERROR", "drawing-preservation", null, null,
                             "Drawing count differs on " + originalSheet.Name + ".");
-                        continue;
                     }
 
                     for (int n = 1; n <= originalShapes.Count; n++)

@@ -259,6 +259,24 @@ namespace ISMS_Sentinel.Engine
                         continue;
                     }
 
+                    if (WorkbookDiagram.IsTarget(field))
+                    {
+                        Excel.Worksheet diagramSheet = null;
+                        try
+                        {
+                            diagramSheet = (Excel.Worksheet)sheets.get_Item(field.Sheet);
+                            WorkbookDiagram.Insert(diagramSheet, field, value, temporaryPath + ".png");
+                            report.PopulatedFieldIds.Add(field.Id);
+                            report.EvidenceReferences.AddRange(value.EvidenceIds);
+                            coverage.PopulatedFieldCount++;
+                        }
+                        catch (InvalidOperationException ex)
+                        {
+                            report.Errors.Add(field.Sheet + "!" + field.Address + ": " + ex.Message);
+                        }
+                        finally { Release(diagramSheet); }
+                        continue;
+                    }
                     WriteField(sheets, field, value, writtenTargets, report, shapeStates);
                     IsmsFitCheck fit = InspectWrittenField(sheets, field, fitInspector, shapeStates);
                     report.FitChecks.Add(fit);
@@ -288,7 +306,7 @@ namespace ISMS_Sentinel.Engine
                 Release(app);
                 app = null;
 
-                VerifyWorkbook(temporaryPath, mapping, report, shapeStates);
+                VerifyWorkbook(temporaryPath, mapping, report, shapeStates, valueByField);
                 if (!string.Equals(ComputeSha256(template), originalHash, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("The original template changed during generation.");
                 if (report.Errors.Count > 0)
@@ -405,6 +423,7 @@ namespace ISMS_Sentinel.Engine
             }
 
             HashSet<string> fieldIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool hasDiagram = false;
             foreach (TemplateMappingField field in mapping.Fields)
             {
                 if (field == null || string.IsNullOrWhiteSpace(field.Id))
@@ -414,6 +433,13 @@ namespace ISMS_Sentinel.Engine
                 }
                 if (!fieldIds.Add(field.Id.Trim()))
                     errors.Add("Mapping field IDs must be unique.");
+                if (WorkbookDiagram.IsTarget(field))
+                {
+                    if (hasDiagram || !WorkbookDiagram.IsValidMapping(field)
+                        || !string.Equals(Path.GetExtension(template), ".xlsx", StringComparison.OrdinalIgnoreCase))
+                        errors.Add("Only one valid diagram insertion target in an .xlsx workbook is supported.");
+                    hasDiagram = true;
+                }
             }
 
             if (evidence == null)
@@ -675,7 +701,7 @@ namespace ISMS_Sentinel.Engine
         }
 
         private static void VerifyWorkbook(string path, TemplateMapping mapping, IsmsGenerationReport report,
-            Dictionary<string, string[]> shapeStates)
+            Dictionary<string, string[]> shapeStates, Dictionary<string, IsmsFieldValue> values)
         {
             Excel.Application app = null;
             Excel.Workbooks books = null;
@@ -697,6 +723,17 @@ namespace ISMS_Sentinel.Engine
                 foreach (TemplateMappingField field in mapping.Fields)
                     if (report.PopulatedFieldIds.Contains(field.Id))
                     {
+                        if (WorkbookDiagram.IsTarget(field))
+                        {
+                            Excel.Worksheet worksheet = (Excel.Worksheet)sheets.get_Item(field.Sheet);
+                            try
+                            {
+                                if (!WorkbookDiagram.Matches(worksheet, field, values[field.Id.Trim()], path))
+                                    report.Errors.Add(field.Sheet + "!" + field.Address + ": inserted diagram did not match approved graph or placement.");
+                            }
+                            finally { Release(worksheet); }
+                            continue;
+                        }
                         IsmsFitCheck fit = InspectWrittenField(sheets, field, inspector, shapeStates);
                         report.FitChecks.Add(fit);
                         if (fit.Status == "FAILED")

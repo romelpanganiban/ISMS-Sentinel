@@ -153,6 +153,12 @@ namespace ISMS_Sentinel.Engine
                     try
                     {
                         worksheet = (Excel.Worksheet)sheets.get_Item(field.Sheet);
+                        if (WorkbookDiagram.IsTarget(field))
+                        {
+                            try { WorkbookDiagram.CheckTarget(worksheet, field); }
+                            catch (InvalidOperationException ex) { errors.Add("Field '" + field.Id + "': " + ex.Message); }
+                            continue;
+                        }
                         if (!ExcelTarget.IsCell(field))
                         {
                             bool writableShape = IsWritable(field);
@@ -274,6 +280,7 @@ namespace ISMS_Sentinel.Engine
                 errors.Add("fields must contain at least one mapping.");
 
             HashSet<string> ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool hasDiagram = false;
             foreach (TemplateMappingField field in mapping.Fields)
             {
                 if (field == null)
@@ -291,8 +298,15 @@ namespace ISMS_Sentinel.Engine
                     && !string.Equals(field.TargetType.Trim(), "cell", StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(field.TargetType.Trim(), "textBox", StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(field.TargetType.Trim(), "flowchartNode", StringComparison.OrdinalIgnoreCase)
+                    && !WorkbookDiagram.IsTarget(field)
                     && !string.Equals(field.TargetType.Trim(), "unsupportedShape", StringComparison.OrdinalIgnoreCase))
                     errors.Add("Field '" + field.Id + "' has an unsupported targetType.");
+                if (WorkbookDiagram.IsTarget(field))
+                {
+                    if (hasDiagram || !WorkbookDiagram.IsValidMapping(field))
+                        errors.Add("Only one approval-required, insert-only diagram region is supported.");
+                    hasDiagram = true;
+                }
                 if (ExcelTarget.IsCell(field) && string.IsNullOrWhiteSpace(field.Address))
                     errors.Add("Field '" + field.Id + "' must have a cell address.");
                 if (ExcelTarget.IsShape(field))
