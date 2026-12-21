@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Runtime.Serialization.Json;
 using System.Security;
 using System.Security.Cryptography;
 using System.Text;
@@ -20,8 +19,9 @@ namespace ISMS_Sentinel.Engine
         private const long MaximumFingerprintFileBytes = 16L * 1024L * 1024L;
         private const long MaximumFingerprintTotalBytes = 100L * 1024L * 1024L;
         private const int MaximumFingerprintMilliseconds = 120000;
-        private const int MaximumFindings = 10000;
-        private const int MaximumSkippedRecords = 1000;
+        private const int MaximumFindings = SystemEvidenceDocument.MaximumFindings;
+        private const int MaximumSkippedRecords = SystemEvidenceDocument.MaximumSkippedRecords;
+        private const int RepresentativeBranchesPerFile = 8;
 
         private static readonly HashSet<string> ExcludedDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -192,7 +192,8 @@ namespace ISMS_Sentinel.Engine
             Console.WriteLine("Evidence findings: " + document.Findings.Count);
             Console.WriteLine("Skipped paths: " + document.Coverage.SkippedPathCount);
             Console.WriteLine("Scan limit reached: " + document.Coverage.ScanLimitReached);
-            string status = document.Coverage.ScanLimitReached
+            string status = document.Coverage.ScanLimitReached || document.Coverage.AccessIncomplete
+                || document.Coverage.EligibleFileSizeLimitReached
                 ? "READY - INCOMPLETE COVERAGE"
                 : document.Coverage.SkippedPathCount > 0 ? "READY - REVIEW SKIPPED PATHS" : "READY";
             Console.WriteLine("Status: " + status);
@@ -389,6 +390,14 @@ namespace ISMS_Sentinel.Engine
                 document.Coverage.Limitations.Add("A configured file, byte, entry, or finding limit was reached; results are incomplete.");
             if (document.Coverage.SkippedListTruncated)
                 document.Coverage.Limitations.Add("The skipped-file list was capped at " + MaximumSkippedRecords + " entries.");
+            if (document.Coverage.AccessIncomplete)
+                document.Coverage.Limitations.Add("One or more inputs could not be accessed; results are incomplete.");
+            if (document.Coverage.EligibleFileSizeLimitReached)
+                document.Coverage.Limitations.Add("One or more otherwise eligible files exceeded the per-file scan limit; results are incomplete.");
+            if (document.Coverage.StandaloneConditionalBranchMatchesOmitted > 0)
+                document.Coverage.Limitations.Add("Only the first " + RepresentativeBranchesPerFile
+                    + " standalone conditional matches per file are retained. Matches on lines with other indicators are retained; "
+                    + "this is not a complete control-flow inventory. Omitted counts cover only inspected lines.");
         }
 
         private static bool ProcessEntry(
@@ -481,6 +490,7 @@ namespace ISMS_Sentinel.Engine
 
             if (fileLength > MaximumFileBytes)
             {
+                document.Coverage.EligibleFileSizeLimitReached = true;
                 AddSkipped(document, relativePath, "file_size_limit");
                 return true;
             }
@@ -546,6 +556,7 @@ namespace ISMS_Sentinel.Engine
             bool hasLanguage = Languages.TryGetValue(extension, out language);
             bool manifest = IsManifestFile(Path.GetFileName(path));
             int lineNumber = 0;
+            int standaloneBranches = 0;
             bool opened = false;
             using (StreamReader reader = new StreamReader(path, new UTF8Encoding(false, false), true))
             {
@@ -565,7 +576,17 @@ namespace ISMS_Sentinel.Engine
                     document.Coverage.LinesScanned++;
                     if (SensitiveLine.IsMatch(line))
                         continue;
+                    int priorFindings = document.Findings.Count;
                     AnalyzeLine(line, relativePath, lineNumber, document);
+                    if (!document.Coverage.FindingsTruncated && ConditionalBranch.IsMatch(line))
+                    {
+                        // Keep every branch that co-occurs with another indicator; only bare syntax is sampled.
+                        if (document.Findings.Count != priorFindings || standaloneBranches++ < RepresentativeBranchesPerFile)
+                            AddFinding(document, relativePath, lineNumber, "conditional_branch", "low", "observed",
+                                "Conditional control-flow syntax observed; business purpose is unknown.");
+                        else
+                            document.Coverage.StandaloneConditionalBranchMatchesOmitted++;
+                    }
                     if (document.Coverage.FindingsTruncated)
                         break;
                 }
@@ -596,8 +617,6 @@ namespace ISMS_Sentinel.Engine
                 "controller_definition", "medium", "observed", "Controller declaration indicator observed; route behavior was not executed.");
             AddMatch(ServiceDefinition, line, document, relativePath, lineNumber,
                 "service_definition", "medium", "observed", "Service declaration or registration indicator observed; runtime wiring was not verified.");
-            AddMatch(ConditionalBranch, line, document, relativePath, lineNumber,
-                "conditional_branch", "low", "observed", "Conditional control-flow syntax observed; business purpose is unknown.");
             AddMatch(InputValidationIndicator, line, document, relativePath, lineNumber,
                 "input_validation_indicator", "medium", "observed", "Input-validation API or declaration observed; validation effectiveness was not verified.");
             AddMatch(AuthorizationDeclaration, line, document, relativePath, lineNumber,
@@ -810,6 +829,8 @@ namespace ISMS_Sentinel.Engine
 
         private static void AddSkipped(SystemEvidenceDocument document, string relativePath, string reason)
         {
+            if (reason.StartsWith("inaccessible_", StringComparison.Ordinal))
+                document.Coverage.AccessIncomplete = true;
             document.Coverage.SkippedPathCount++;
             if (document.SkippedPaths.Count >= MaximumSkippedRecords)
             {
@@ -833,11 +854,8 @@ namespace ISMS_Sentinel.Engine
             bool jsonPublished = false;
             try
             {
-                DataContractJsonSerializer serializer = new DataContractJsonSerializer(
-                    typeof(SystemEvidenceDocument),
-                    new DataContractJsonSerializerSettings { MaxItemsInObjectGraph = 100000 });
                 using (FileStream stream = new FileStream(jsonTemp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                    serializer.WriteObject(stream, document);
+                    SystemEvidenceDocument.CreateSerializer().WriteObject(stream, document);
                 File.WriteAllText(markdownTemp, CreateMarkdown(document), new UTF8Encoding(false));
                 File.Move(jsonTemp, jsonPath);
                 jsonPublished = true;
@@ -869,6 +887,10 @@ namespace ISMS_Sentinel.Engine
             output.AppendLine("- Evidence findings: " + document.Findings.Count);
             output.AppendLine("- Skipped files/directories: " + document.Coverage.SkippedPathCount);
             output.AppendLine("- Scan limit reached: " + document.Coverage.ScanLimitReached);
+            output.AppendLine("- Inaccessible inputs: " + document.Coverage.AccessIncomplete);
+            output.AppendLine("- Eligible file exceeded size limit: " + document.Coverage.EligibleFileSizeLimitReached);
+            output.AppendLine("- Standalone conditional-branch matches omitted: "
+                + document.Coverage.StandaloneConditionalBranchMatchesOmitted);
             output.AppendLine();
             output.AppendLine("These are static indicators only. They do not prove runtime behavior, implementation completeness, compliance, or the absence of vulnerabilities. Source snippets, credentials, and absolute paths are not included.");
             output.AppendLine();

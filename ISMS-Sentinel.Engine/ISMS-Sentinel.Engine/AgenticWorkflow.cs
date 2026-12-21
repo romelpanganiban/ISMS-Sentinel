@@ -166,10 +166,11 @@ namespace ISMS_Sentinel.Engine
             if (analysisExit != 0)
                 return Fail(state, "ANALYSIS_FAILED", "System analysis did not complete.");
             EnsureSafeLocalPath(state.Evidence, false, true);
-            SystemEvidenceDocument evidence = ReadJson<SystemEvidenceDocument>(state.Evidence);
+            SystemEvidenceDocument evidence = SystemEvidenceDocument.Read(state.Evidence);
             if (evidence == null || evidence.Coverage == null
-                || evidence.Coverage.ScanLimitReached || evidence.Coverage.FindingsTruncated)
-                return Fail(state, "ANALYSIS_INCOMPLETE", "System analysis did not complete within configured coverage limits.");
+                || evidence.Coverage.ScanLimitReached || evidence.Coverage.FindingsTruncated
+                || evidence.Coverage.AccessIncomplete || evidence.Coverage.EligibleFileSizeLimitReached)
+                return Fail(state, "ANALYSIS_INCOMPLETE", "System analysis could not inspect all eligible inputs within configured coverage and access bounds.");
             string currentProjectHash = SystemAnalyzer.ComputeProjectFingerprint(projectRoot);
             if (!string.Equals(currentProjectHash, state.ArtifactHashes["projectRoot"], StringComparison.OrdinalIgnoreCase))
                 return Fail(state, "STALE_TARGET", "Project files changed during system analysis.");
@@ -396,7 +397,7 @@ namespace ISMS_Sentinel.Engine
                 return Fail(state, "EVIDENCE_INVALID", "Proposal values are missing.");
 
             TemplateMapping mapping = ReadJson<TemplateMapping>(state.Mapping);
-            SystemEvidenceDocument evidence = ReadJson<SystemEvidenceDocument>(state.Evidence);
+            SystemEvidenceDocument evidence = SystemEvidenceDocument.Read(state.Evidence);
             IsmsFieldValuesDocument values = ReadJson<IsmsFieldValuesDocument>(state.FieldValues);
             if (mapping == null || mapping.Fields == null
                 || evidence == null || evidence.Findings == null
@@ -528,7 +529,7 @@ namespace ISMS_Sentinel.Engine
                 return false;
 
             TemplateMapping mapping = ReadJson<TemplateMapping>(state.Mapping);
-            SystemEvidenceDocument evidence = ReadJson<SystemEvidenceDocument>(state.Evidence);
+            SystemEvidenceDocument evidence = SystemEvidenceDocument.Read(state.Evidence);
             IsmsFieldValuesDocument values = ReadJson<IsmsFieldValuesDocument>(state.FieldValues);
 
             if (mapping == null || evidence == null || values == null)

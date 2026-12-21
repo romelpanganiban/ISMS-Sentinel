@@ -72,6 +72,18 @@ namespace ISMS_Sentinel.SystemAnalyzerTests
 
         [DataMember(Name = "scanLimitReached")]
         public bool ScanLimitReached { get; set; }
+
+        [DataMember(Name = "findingsTruncated")]
+        public bool FindingsTruncated { get; set; }
+
+        [DataMember(Name = "skippedListTruncated")]
+        public bool SkippedListTruncated { get; set; }
+
+        [DataMember(Name = "standaloneConditionalBranchMatchesOmitted")]
+        public int StandaloneConditionalBranchMatchesOmitted { get; set; }
+
+        [DataMember(Name = "accessIncomplete")]
+        public bool AccessIncomplete { get; set; }
     }
 
     internal static class Program
@@ -139,6 +151,7 @@ namespace ISMS_Sentinel.SystemAnalyzerTests
                 AssertSkipped(result, "unsupported_or_binary_file");
                 AssertSkipped(result, "binary_content");
                 AssertSkipped(result, "inaccessible_file");
+                Assert(result.Coverage.AccessIncomplete, "Inaccessible eligible input was not marked incomplete.");
                 AssertSkipped(result, "reparse_point");
                 Assert(!ContainsOutput(successOutput, "never-export-this-secret"), "Secret fixture content was written to output.");
                 Assert(!ContainsOutput(successOutput, "using Microsoft.Data.SqlClient;"), "Raw source text was written to output.");
@@ -161,7 +174,11 @@ namespace ISMS_Sentinel.SystemAnalyzerTests
 
                 TestFileCountLimit(args[0], testRoot);
                 Console.WriteLine("PASS file-count limit");
-                Console.WriteLine("Tests passed: 5");
+                TestEvidenceGraphAtScanLimits(args[0], testRoot);
+                Console.WriteLine("PASS bounded evidence JSON at finding and skip limits");
+                TestRepresentativeBranches(args[0], testRoot);
+                Console.WriteLine("PASS representative branches preserve provenance and related indicators");
+                Console.WriteLine("Tests passed: 7");
                 return 0;
             }
             catch (Exception ex)
@@ -296,6 +313,54 @@ namespace ISMS_Sentinel.SystemAnalyzerTests
             AssertSkipped(result, "file_count_limit");
         }
 
+        private static void TestEvidenceGraphAtScanLimits(string enginePath, string testRoot)
+        {
+            string project = Directory.CreateDirectory(Path.Combine(testRoot, "evidence-quota-project")).FullName;
+            string output = Path.Combine(testRoot, "evidence-quota-output");
+            for (int i = 0; i < 1001; i++)
+                WriteFile(project, "Ignored" + i.ToString("D4") + ".bin", string.Empty);
+            var source = new StringBuilder();
+            for (int i = 0; i < 10001; i++)
+                source.AppendLine("if (Validate()) { }");
+            WriteFile(project, "src/Source.cs", source.ToString());
+
+            RunExpectSuccess(enginePath, project, output);
+            AnalyzerResult result = ReadResult(Path.Combine(output, "system-evidence.json"));
+            Assert(result.Findings.Count == 10000 && result.Coverage.FindingsTruncated
+                && result.Coverage.ScanLimitReached, "Finding limit or incomplete coverage was not preserved.");
+            Assert(result.SkippedPaths.Count == 1000 && result.Coverage.SkippedPathCount == 1001
+                && result.Coverage.SkippedListTruncated, "Skipped-path limit or coverage was not preserved.");
+            AssertLocation(result, "conditional_branch", "src/Source.cs");
+            Assert(result.Coverage.StandaloneConditionalBranchMatchesOmitted == 0,
+                "Branches with validation indicators were sampled.");
+        }
+
+        private static void TestRepresentativeBranches(string enginePath, string testRoot)
+        {
+            string project = Path.Combine(testRoot, "representative-project");
+            string output = Path.Combine(testRoot, "representative-output");
+            var source = new StringBuilder();
+            for (int i = 0; i < 10001; i++)
+                source.AppendLine("if (true) { }");
+            source.AppendLine("if (Validate()) { }");
+            WriteFile(project, "web/ui.js", source.ToString());
+            WriteFile(project, "web/second.js", "if (true) { }");
+            WriteFile(project, "web/late.js", "app.get('/example', handler);");
+            RunExpectSuccess(enginePath, project, output);
+            AnalyzerResult result = ReadResult(Path.Combine(output, "system-evidence.json"));
+            Assert(!result.Coverage.ScanLimitReached && !result.Coverage.FindingsTruncated
+                && result.Coverage.FilesScanned == 3
+                && result.Coverage.StandaloneConditionalBranchMatchesOmitted == 9993,
+                "Representative evidence did not preserve full inspection or count omitted lines.");
+            var lines = result.Findings.FindAll(f => f.FindingType == "conditional_branch" && f.RelativeFile == "web/ui.js")
+                .ConvertAll(f => f.LineStart);
+            Assert(string.Join(",", lines) == "1,2,3,4,5,6,7,8,10002",
+                "Representative lines or the later co-occurring branch were lost.");
+            AssertLocation(result, "conditional_branch", "web/second.js");
+            AssertLocation(result, "input_validation_indicator", "web/ui.js");
+            AssertLocation(result, "api_route_indicator", "web/late.js");
+        }
+
         private static void TestUnknownStatus(string enginePath, string testRoot)
         {
             string projectRoot = Path.Combine(testRoot, "empty-project");
@@ -310,7 +375,7 @@ namespace ISMS_Sentinel.SystemAnalyzerTests
         {
             DataContractJsonSerializer serializer = new DataContractJsonSerializer(
                 typeof(AnalyzerResult),
-                new DataContractJsonSerializerSettings { MaxItemsInObjectGraph = 100000 });
+                new DataContractJsonSerializerSettings { MaxItemsInObjectGraph = 104000 });
             using (FileStream stream = File.OpenRead(path))
                 return (AnalyzerResult)serializer.ReadObject(stream);
         }

@@ -39,17 +39,37 @@ Map targets by stable identity. Cell targets use a worksheet-local single-cell
 address and merged-cell anchor. Text boxes use `targetType: "textBox"` plus
 sheet, shape name, shape type, and top-left anchor. Flowchart nodes use
 `targetType: "flowchartNode"` plus those fields and the exact AutoShape type.
+Use `anchorAddress` for the drawing anchor and leave `address` empty for both
+shape target types.
 Only explicitly mapped, approved text targets may be replaced; writes replace
 text rather than append. Keep repeated titles at distinct approved targets when
 they serve distinct workbook sections; reject duplicate target identities, not
 repeated labels or equal values. Groups, linked text, connectors, and unsupported
 drawing types remain explicitly pending and read-only.
 
-Process-flow node text may be populated only from relevant evidence and explicit
-human approval. Do not invent business process steps or graph edges. Connectors,
-layout, and flow order are not generated; report the graph as pending when
-evidence or a bounded approved layout is unavailable. Preserve unrelated
-drawings and report unsupported drawing-preservation checks.
+Do not reroute existing connectors or rearrange existing drawings. For a new
+process flowchart, inspect the approved master for one safe, empty region on
+the Process Flow Chart worksheet. Use its exact worksheet name (including any
+trailing spaces) and uppercase worksheet-local range. Propose an insert-only
+mapping with `targetType: "diagram"`, `populationMethod: "DIAGRAM_INSERT"`,
+`classification: "SYSTEM_PROCESS"`, `dataType: "text"`, and
+`requiresApproval: true`. Do not specify shape identity fields. Verify that
+the region has adequate space, at most 5,000 cells, no content or formulas,
+no overlapping objects, and drawing protection does not prevent insertion.
+Validate the mapping against the exact master before proposing the graph.
+
+Use the [insert-only graph format](../../docs/workflow.md#insert-only-process-diagrams):
+submit `nodes` and `edges` as a JSON string in `proposedValue`, with relevant
+evidence IDs on every node and edge and in the proposal's `evidenceIds` list.
+A proposal also includes `fieldId`, `dataType: "text"`, and
+`sourceType: "system_evidence"`. Do not invent steps, flow order, or branch
+meaning. Start the mapping as `pending_review` until the human approves it;
+validate the approved mapping before starting the workflow. Submit the graph as
+`pending_review` for selective field review and require explicit final
+hash-bound approval before generation. The engine renders a new picture only;
+preserve unrelated drawings. If the region or evidence is insufficient, report
+the specific blocker and keep the diagram pending rather than substituting a
+title or assuming diagram insertion is unsupported.
 
 # Agentic Workflow
 
@@ -110,7 +130,8 @@ drawings and report unsupported drawing-preservation checks.
 ## Phase 5: Document Generation
 
 Prepare evidence-backed proposals from the approved mapping and verified
-system evidence. Submit them with `workflow-proposals`. Never call the generator
+system evidence. Submit them with `workflow-proposals` in a field-values JSON
+document with `schemaVersion: 1`, `draft: true`, and a `values` array. Never call the generator
 before the matching workflow has reached `WAITING_APPROVAL`, explicit human
 approval and a valid approval record. Unknown, manual, and approval-required
 fields remain pending. Never claim compliance or approval automatically.
@@ -124,6 +145,16 @@ the user instead of inventing it. If the user supplies one, submit it with
 `reviewStatus: "pending_review"`. It still requires batch review and the final
 hash-bound workflow approval; never mark it approved in the proposal. Keep
 `UNKNOWN` fields pending until their mapping has been reviewed and reclassified.
+
+For each Secure Coding Check List item, determine applicability separately from
+whether the control is implemented or effective. Use the template's exact
+allowed `Not Applicable` value only when field-specific evidence demonstrates
+non-applicability or the user explicitly confirms it for that item. Record the
+rationale with the cited evidence or in the local human-review batch. For an
+approved `MANUAL_INPUT` mapping, include the mapped `fieldId` and `dataType`
+and use the human-input path above. Missing evidence, incomplete analyzer coverage, or
+an unanswered question means leave the cell unchanged and report the specific
+missing fact in the local per-field pending list; it does not mean N/A or pass.
 
 After a draft is generated, run `validate-isms` with the original template,
 mapping, evidence, field-values, draft workbook, generation report and a

@@ -143,7 +143,7 @@ namespace ISMS_Sentinel.Engine
             ValidateInputs(template, mappingFile, evidenceFile, valuesFile, output);
 
             TemplateMapping mapping = ReadJson<TemplateMapping>(mappingFile);
-            SystemEvidenceDocument evidence = ReadJson<SystemEvidenceDocument>(evidenceFile);
+            SystemEvidenceDocument evidence = SystemEvidenceDocument.Read(evidenceFile);
             IsmsFieldValuesDocument fieldValues = ReadJson<IsmsFieldValuesDocument>(valuesFile);
 
             List<string> errors = ValidateDocuments(template, mapping, evidence, fieldValues);
@@ -270,9 +270,9 @@ namespace ISMS_Sentinel.Engine
                             report.EvidenceReferences.AddRange(value.EvidenceIds);
                             coverage.PopulatedFieldCount++;
                         }
-                        catch (InvalidOperationException ex)
+                        catch (Exception ex) when (ex is InvalidOperationException || ex is COMException)
                         {
-                            report.Errors.Add(field.Sheet + "!" + field.Address + ": " + ex.Message);
+                            AddDiagramFailure(report, coverage, field, "diagram-insertion-failed: " + ex.Message);
                         }
                         finally { Release(diagramSheet); }
                         continue;
@@ -289,7 +289,7 @@ namespace ISMS_Sentinel.Engine
                 }
                 report.SheetCoverage.AddRange(coverageBySheet.Values);
                 if (report.Errors.Count > 0)
-                    return RejectPreflight(reportPath, reportTemp, report);
+                    return RejectPreflight(reportPath, reportTemp, report, mapping, coverageBySheet);
 
                 book.Save();
 
@@ -306,11 +306,11 @@ namespace ISMS_Sentinel.Engine
                 Release(app);
                 app = null;
 
-                VerifyWorkbook(temporaryPath, mapping, report, shapeStates, valueByField);
+                VerifyWorkbook(temporaryPath, mapping, report, shapeStates, valueByField, coverageBySheet);
                 if (!string.Equals(ComputeSha256(template), originalHash, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("The original template changed during generation.");
                 if (report.Errors.Count > 0)
-                    return RejectPreflight(reportPath, reportTemp, report);
+                    return RejectPreflight(reportPath, reportTemp, report, mapping, coverageBySheet);
                 report.PreflightStatus = report.PendingFieldIds.Count == 0 ? "SCREEN_LAYOUT_VERIFIED" : "REVIEW_REQUIRED";
 
                 if (File.Exists(finalPath))
@@ -361,26 +361,36 @@ namespace ISMS_Sentinel.Engine
             }
         }
 
-        private static int RejectPreflight(string reportPath, string reportTemp, IsmsGenerationReport report)
+        private static int RejectPreflight(string reportPath, string reportTemp, IsmsGenerationReport report,
+            TemplateMapping mapping, Dictionary<string, IsmsSheetCoverage> coverageBySheet)
         {
             report.PreflightStatus = "REJECTED_NO_DRAFT";
+            var accountedFor = new HashSet<string>(report.PendingFieldIds, StringComparer.OrdinalIgnoreCase);
+            accountedFor.UnionWith(report.SkippedFieldIds);
+            var failedFitReasons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (IsmsFitCheck fit in report.FitChecks)
-                if (!report.PendingFieldIds.Contains(fit.FieldId))
+                if (fit.Status == "FAILED")
+                    failedFitReasons.Add(fit.FieldId, "content-fit-failed: " + fit.Reason);
+            foreach (IsmsPendingFieldReason pending in report.PendingFieldReasons)
+            {
+                string reason;
+                if (failedFitReasons.TryGetValue(pending.FieldId, out reason))
+                    pending.Reason = reason;
+            }
+
+            foreach (TemplateMappingField field in mapping.Fields)
+                if (!accountedFor.Contains(field.Id))
                 {
-                    report.PendingFieldIds.Add(fit.FieldId);
-                    report.PendingFieldReasons.Add(new IsmsPendingFieldReason
-                    {
-                        FieldId = fit.FieldId, Sheet = fit.Sheet,
-                        Reason = "Disposable-copy preflight rejected; no draft generated. " + fit.Reason
-                    });
+                    string reason;
+                    AddPending(report, coverageBySheet[field.Sheet], field,
+                        failedFitReasons.TryGetValue(field.Id, out reason)
+                            ? reason
+                            : "Proposal not published because disposable-copy preflight rejected the draft.");
                 }
             report.PopulatedFieldIds.Clear();
+            report.EvidenceReferences.Clear();
             foreach (IsmsSheetCoverage coverage in report.SheetCoverage)
-            {
                 coverage.PopulatedFieldCount = 0;
-                coverage.PendingFieldCount = report.PendingFieldReasons.FindAll(p =>
-                    string.Equals(p.Sheet, coverage.Sheet, StringComparison.OrdinalIgnoreCase)).Count;
-            }
             WriteReport(reportPath, reportTemp, report);
             File.Move(reportTemp, reportPath);
             foreach (string error in report.Errors) Console.Error.WriteLine("Preflight: " + error);
@@ -616,6 +626,13 @@ namespace ISMS_Sentinel.Engine
             coverage.PendingFieldCount++;
         }
 
+        private static void AddDiagramFailure(IsmsGenerationReport report, IsmsSheetCoverage coverage,
+            TemplateMappingField field, string reason)
+        {
+            report.Errors.Add(field.Sheet + "!" + field.Address + ": " + reason);
+            AddPending(report, coverage, field, reason);
+        }
+
         private static bool IsWritable(TemplateMappingField field)
         {
             if (field == null || string.IsNullOrWhiteSpace(field.PopulationMethod))
@@ -701,7 +718,8 @@ namespace ISMS_Sentinel.Engine
         }
 
         private static void VerifyWorkbook(string path, TemplateMapping mapping, IsmsGenerationReport report,
-            Dictionary<string, string[]> shapeStates, Dictionary<string, IsmsFieldValue> values)
+            Dictionary<string, string[]> shapeStates, Dictionary<string, IsmsFieldValue> values,
+            Dictionary<string, IsmsSheetCoverage> coverageBySheet)
         {
             Excel.Application app = null;
             Excel.Workbooks books = null;
@@ -725,13 +743,22 @@ namespace ISMS_Sentinel.Engine
                     {
                         if (WorkbookDiagram.IsTarget(field))
                         {
-                            Excel.Worksheet worksheet = (Excel.Worksheet)sheets.get_Item(field.Sheet);
+                            Excel.Worksheet worksheet = null;
+                            string failure = null;
                             try
                             {
+                                worksheet = (Excel.Worksheet)sheets.get_Item(field.Sheet);
                                 if (!WorkbookDiagram.Matches(worksheet, field, values[field.Id.Trim()], path))
-                                    report.Errors.Add(field.Sheet + "!" + field.Address + ": inserted diagram did not match approved graph or placement.");
+                                    failure = "Inserted diagram did not match approved graph or placement.";
+                            }
+                            catch (Exception ex) when (ex is InvalidOperationException || ex is COMException)
+                            {
+                                failure = ex.Message;
                             }
                             finally { Release(worksheet); }
+                            if (failure != null)
+                                AddDiagramFailure(report, coverageBySheet[field.Sheet], field,
+                                    "diagram-verification-failed: " + failure);
                             continue;
                         }
                         IsmsFitCheck fit = InspectWrittenField(sheets, field, inspector, shapeStates);
@@ -740,8 +767,7 @@ namespace ISMS_Sentinel.Engine
                             report.Errors.Add(field.Sheet + "!" + fit.Target + ": " + fit.Reason);
                         if (fit.Status == "UNVERIFIED" && !report.PendingFieldIds.Contains(field.Id))
                         {
-                            IsmsSheetCoverage coverage = report.SheetCoverage.Find(c =>
-                                string.Equals(c.Sheet, field.Sheet, StringComparison.OrdinalIgnoreCase));
+                            IsmsSheetCoverage coverage = coverageBySheet[field.Sheet];
                             coverage.PopulatedFieldCount--;
                             AddPending(report, coverage, field, "content-fit-unverified after reopen: " + fit.Reason);
                         }

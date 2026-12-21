@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -178,7 +181,135 @@ namespace ISMS_Sentinel.IsmsDocumentGeneratorTests
                         throw new InvalidOperationException("Independent validator did not report the diagram mismatch.");
                 }
                 Console.WriteLine("PASS changed approval inputs and changed graph, moved target, missing or cropped artwork rejected");
+
+                RunRejectedDiagramCase(engine, template, root, project, mappingJson, proposal(graph),
+                    "insertion", "diagram-insertion-failed: Diagram target contains existing cell content.");
+                RunRejectedDiagramCase(engine, template, root, project, mappingJson, proposal(graph),
+                    "verification", "diagram-verification-failed: Inserted diagram did not match approved graph or placement.");
+                RunRejectedDiagramCase(engine, template, root, project, mappingJson, proposal(graph),
+                    "other-field-fit", "Proposal not published because disposable-copy preflight rejected the draft.");
             }
+
+        private static void RunRejectedDiagramCase(string engine, string original, string root, string project,
+            string mappingJson, string proposalJson, string mode, string expectedDiagramReason)
+        {
+            string fixture = Directory.CreateDirectory(Path.Combine(root, "rollback-" + mode)).FullName;
+            string template = Path.Combine(fixture, "fixture.xlsx");
+            File.Copy(original, template);
+            if (mode == "verification")
+            {
+                string image = Path.Combine(fixture, "fixture.png");
+                File.WriteAllBytes(image, Convert.FromBase64String(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII="));
+                EditWorkbook(template, book =>
+                {
+                    // This picture is outside the insertion worksheet, but saved-picture identity must be unique.
+                    dynamic sheet = book.Worksheets.Add();
+                    dynamic picture = null;
+                    try
+                    {
+                        picture = sheet.Shapes.AddPicture(image, 0, -1, 0, 0, 8, 8);
+                        picture.Name = "ISMS Approved Process Diagram";
+                    }
+                    finally { Release((object)picture); Release((object)sheet); }
+                });
+            }
+            if (mode == "other-field-fit")
+                EditWorkbook(template, book => book.Worksheets.Item("Draft").Range("A1").RowHeight = 3);
+
+            string templateHash = ComputeSha256(template);
+            string mapping = Path.Combine(fixture, "mapping.json");
+            string values = Path.Combine(fixture, "values.json");
+            string output = Path.Combine(root + "-output", "rollback-" + mode);
+            string otherField = "{\"id\":\"other\",\"sheet\":\"Draft\",\"address\":\""
+                + (mode == "insertion" ? "H20" : "A1")
+                + "\",\"label\":\"Programming Language\",\"classification\":\"SYSTEM_METADATA\",\"dataType\":\"text\","
+                + "\"required\":true,\"evidenceSources\":[\"EV-000001\"],\"populationMethod\":\"MANUAL\","
+                + "\"requiresApproval\":false,\"reviewStatus\":\"approved\"}";
+            int diagramStart = mappingJson.IndexOf("[{\"id\":\"diagram\"", StringComparison.Ordinal) + 1;
+            mappingJson = mode == "insertion"
+                ? mappingJson.Insert(diagramStart, otherField + ",")
+                : mappingJson.Insert(mappingJson.Length - 2, "," + otherField);
+            File.WriteAllText(mapping, mappingJson.Substring(0, mappingJson.Length - 2)
+                .Replace(ComputeSha256(original), templateHash)
+                + ",{\"id\":\"unknown\",\"sheet\":\"Draft\",\"address\":\"C2\",\"label\":\"Question\","
+                + "\"classification\":\"MANUAL_INPUT\",\"dataType\":\"text\",\"requiresApproval\":true,"
+                + "\"required\":null,\"evidenceSources\":[],\"populationMethod\":\"MANUAL\",\"reviewStatus\":\"approved\"}"
+                + ",{\"id\":\"preserve\",\"sheet\":\"Protected\",\"address\":\"A1\",\"label\":\"Read only\","
+                + "\"classification\":\"STATIC_CONTENT\",\"dataType\":\"text\",\"populationMethod\":\"NONE\","
+                + "\"required\":false,\"evidenceSources\":[],\"requiresApproval\":false,\"reviewStatus\":\"approved\"}]}");
+            File.WriteAllText(values, proposalJson.Substring(0, proposalJson.Length - 2)
+                + ",{\"fieldId\":\"other\",\"proposedValue\":\"C#\",\"dataType\":\"text\","
+                + "\"evidenceIds\":[\"EV-000001\"],\"reviewStatus\":\"approved\"}]}");
+
+            RequireExit(2, RunWorkflow(engine, "workflow-start", project, template, mapping, output));
+            string state = FindWorkflowState(output);
+            RequireExit(2, RunWorkflow(engine, "workflow-proposals", state, values));
+            string runId = Path.GetFileName(Path.GetDirectoryName(state)).Substring("workflow-".Length);
+            string review = Path.Combine(fixture, "review.json");
+            File.WriteAllText(review, "{\"schemaVersion\":1,\"runId\":\"" + runId
+                + "\",\"reviewStatus\":\"approved\",\"reviewedFieldIds\":[\"diagram\",\"other\"]}");
+            RequireExit(2, RunWorkflow(engine, "workflow-review-proposals", state, review));
+            RequireExit(1, RunWorkflow(engine, "workflow-resume", state, CreateWorkflowApproval(state, fixture)));
+
+            string[] reports = Directory.GetFiles(output, "generation-report-*.json", SearchOption.AllDirectories);
+            if (reports.Length != 1 || Directory.GetFiles(output, "*.xlsx", SearchOption.AllDirectories).Length != 0
+                || ComputeSha256(template) != templateHash)
+                throw new InvalidOperationException("Rejected generation did not preserve the template or published a workbook: " + mode);
+            RejectedReport report;
+            using (var stream = File.OpenRead(reports[0]))
+                report = (RejectedReport)new DataContractJsonSerializer(typeof(RejectedReport)).ReadObject(stream);
+            if (report.preflightStatus != "REJECTED_NO_DRAFT" || report.populatedFieldIds.Count != 0
+                || report.evidenceReferences.Count != 0 || !report.skippedFieldIds.SequenceEqual(new[] { "preserve" })
+                || !report.pendingFieldIds.SequenceEqual(new[] { "diagram", "other", "unknown" }))
+                throw new InvalidOperationException("Wrong rejected outcomes: " + mode);
+            var reasons = report.pendingFieldReasons.ToDictionary(reason => reason.fieldId);
+            string otherReason = mode == "other-field-fit" ? "content-fit-failed:"
+                : "Proposal not published because disposable-copy preflight rejected the draft.";
+            if (reasons.Count != 3 || reasons.Values.Any(reason => reason.sheet != "Draft")
+                || reasons["diagram"].reason != expectedDiagramReason
+                || !reasons["other"].reason.StartsWith(otherReason, StringComparison.Ordinal)
+                || reasons["unknown"].reason != "no-approved-proposal")
+                throw new InvalidOperationException("Wrong rejected reasons: " + mode + ": " + File.ReadAllText(reports[0]));
+            var coverage = report.sheetCoverage.ToDictionary(sheet => sheet.sheet);
+            if (coverage.Count != 2 || coverage["Draft"].mappedFieldCount != 3 || coverage["Draft"].pendingFieldCount != 3
+                || coverage["Protected"].mappedFieldCount != 1 || coverage["Protected"].skippedFieldCount != 1
+                || coverage.Values.Any(sheet => sheet.populatedFieldCount != 0 || sheet.invalidFieldCount != 0
+                    || sheet.pendingFieldCount + sheet.skippedFieldCount != sheet.mappedFieldCount))
+                throw new InvalidOperationException("Rejected worksheet coverage does not reconcile: " + mode);
+            Console.WriteLine("PASS diagram-preflight-rollback-" + mode);
+        }
+
+        [DataContract]
+        private sealed class RejectedReport
+        {
+            [DataMember] public string preflightStatus { get; set; }
+            [DataMember] public List<string> populatedFieldIds { get; set; }
+            [DataMember] public List<string> skippedFieldIds { get; set; }
+            [DataMember] public List<string> pendingFieldIds { get; set; }
+            [DataMember] public List<string> evidenceReferences { get; set; }
+            [DataMember] public List<PendingReason> pendingFieldReasons { get; set; }
+            [DataMember] public List<SheetCoverage> sheetCoverage { get; set; }
+        }
+
+        [DataContract]
+        private sealed class PendingReason
+        {
+            [DataMember] public string fieldId { get; set; }
+            [DataMember] public string sheet { get; set; }
+            [DataMember] public string reason { get; set; }
+        }
+
+        [DataContract]
+        private sealed class SheetCoverage
+        {
+            [DataMember] public string sheet { get; set; }
+            [DataMember] public int mappedFieldCount { get; set; }
+            [DataMember] public int populatedFieldCount { get; set; }
+            [DataMember] public int skippedFieldCount { get; set; }
+            [DataMember] public int invalidFieldCount { get; set; }
+            [DataMember] public int pendingFieldCount { get; set; }
+        }
 
             private static void RequireExit(int expected, ProcessResult result)
             {

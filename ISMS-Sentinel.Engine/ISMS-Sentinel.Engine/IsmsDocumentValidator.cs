@@ -147,7 +147,7 @@ namespace ISMS_Sentinel.Engine
             ValidateInputFiles(template, mappingFile, evidenceFile, valuesFile, generated, reportFile, output);
 
             TemplateMapping mapping = ReadJson<TemplateMapping>(mappingFile);
-            SystemEvidenceDocument evidence = ReadJson<SystemEvidenceDocument>(evidenceFile);
+            SystemEvidenceDocument evidence = SystemEvidenceDocument.Read(evidenceFile);
             IsmsFieldValuesDocument values = ReadJson<IsmsFieldValuesDocument>(valuesFile);
             IsmsGenerationReportForValidation generationReport =
                 ReadJson<IsmsGenerationReportForValidation>(reportFile);
