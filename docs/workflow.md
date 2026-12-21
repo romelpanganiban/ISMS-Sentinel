@@ -114,3 +114,106 @@ schema details without verified evidence remain pending for human input.
 Both workbook files are currently tracked. Keep them local; do not post their
 content or rewrite repository history. Any removal or history remediation
 requires explicit owner authorization.
+
+## Exact identities and disposable layout preflight
+
+Worksheet names are Excel identities, including meaningful trailing whitespace.
+Mapping lookup, writes, preservation exclusions and coverage must use the same
+untrimmed name. Excel's case-insensitive lookup does not make whitespace an alias.
+Only approved cell values are exempt from preservation comparison; mapped-cell
+formatting, protection and merged-area geometry remain checked.
+
+Before publication, generation writes only to a disposable template copy.
+Mapped shapes must retain their original geometry and effective text style,
+including AutoSize and wrapping, immediately after writing and after reopening
+the saved copy. An AutoSize resize or failed content-fit check rejects the copy,
+publishes no workbook, and saves a generation report with
+`preflightStatus: "REJECTED_NO_DRAFT"`. Rejected reports have no populated fields.
+No automatic resizing, truncation, font shrinking or styling correction is made.
+
+Generation and validation include a `fitChecks` entry per checked field:
+
+- `VERIFIED`: the supported screen-layout check passed; not print certification.
+- `FAILED`: the original shape layout/style changed, text bounds overflowed,
+  or a supported cell measurement exceeded its available dimensions.
+- `UNVERIFIED`: an explicit review is required. Merged-cell AutoFit replicas
+  remain estimates, even when they suggest adequate space; numeric display,
+  unsupported formatting and unsuccessful COM measurements are not certified.
+
+Cell measurements use a separate disposable measurement workbook, never
+AutoFit on the template or draft. All entries retain `printFit: "UNVERIFIED"`.
+An unverified field may be fully written while also listed as pending review;
+this is not an omitted value or permission to release. Per-sheet validation
+coverage prioritizes errors and pending reviews over successful value readback.
+Readback counts alone do not establish layout validity.
+
+Validation summaries use exclusive mapped-field outcomes, evaluated after all
+field and workbook checks: field-scoped `ERROR` / invalid, then
+`NEEDS_REVIEW` / pending, then verified populated, then reported skipped,
+otherwise pending. A populated outcome requires both the generation report's
+populated ID and an independently matching approved-value readback, with no
+field-scoped error or review issue. An existing pending reason does not change
+this precedence. Worksheet identities retain their exact whitespace.
+
+In validation JSON, `validFieldCount` is the sum of per-sheet
+`populatedFieldCount` (verified populated fields), not all readbacks or skipped
+fields. `mappedFieldCount` equals `validFieldCount + invalidFieldCount +
+pendingFieldCount + skippedFieldCount`; the same exclusive identity holds
+within each worksheet. Only mapping entries with a field ID and worksheet
+identity enter these buckets; malformed entries remain explicit workbook-level
+errors. Pending outcomes always have a reason and keep status at least
+`NEEDS_REVIEW`, even without a field issue.
+
+`readbackMatchFieldCount` and `readbackMatchFieldIds` independently record exact
+approved-value matches, including fields whose content fit failed or remains
+unverified. They do not certify layout, print fit, or release readiness.
+`errorIssueCount` / `reviewIssueCount` count all findings, while
+`errorFieldIds` / `reviewFieldIds` identify distinct affected field IDs.
+Multiple findings on a field do not multiply its exclusive outcome; a field
+may appear in both affected-ID lists but has only the invalid outcome.
+Findings without a field ID remain unchanged and are counted separately as
+`workbookErrorIssueCount` / `workbookReviewIssueCount`. They can make overall
+status invalid or review-pending without inventing invalid mapped fields.
+These summary properties are additive to validation report schema version 1.
+
+Geometry reads activate the owning workbook and worksheet. Validation also
+isolates the original and generated workbooks in dedicated Excel instances
+and closes measurement workbooks before preservation checks, avoiding
+cross-workbook coordinate context. Geometry signatures remain exact: no
+tolerance, rounding or suppressed unsupported-object findings is introduced.
+Changed geometry and content-fit findings can refer to the same field and
+must not be counted as independent defects.
+Hidden worksheets cannot be activated by this stabilization path and require
+separate compatibility review; worksheets are never silently unhidden.
+
+Standalone `validate-isms` can revalidate an existing failed draft into a new
+output directory without changing the draft, original reports, workflow state
+or approval artifacts. It does not resume a failed workflow or approve any
+replacement values. Continuation documents, template-layout revisions and
+object/print checks require separate human review.
+
+### Insert-only process diagrams
+
+An `.xlsx` mapping may designate one empty worksheet region (`targetType`:
+`diagram`, `populationMethod`: `DIAGRAM_INSERT`, `classification`:
+`SYSTEM_PROCESS`, `dataType`: `text`, `requiresApproval`: `true`). Use the
+exact worksheet name and an uppercase local range such as `C3:AS36`. Do not
+specify a shape to replace. Existing content, formulas, protected drawings,
+an occupied region or insufficient space cause rejection, not replacement.
+Region inspection is limited to 5,000 cells.
+
+The field proposal's `proposedValue` is a JSON string containing `nodes` and
+`edges`. Nodes have `id`, `kind` (`start`, `step`, `decision`, `end`),
+`label`, zero-based `row` (0–5) and `column` (0–2), and `evidenceIds`. Edges
+have `from`, `to`, `label` (empty for ordinary arrows), and `evidenceIds`.
+Every node and edge cites relevant evidence from the proposal's evidence list.
+Arrows advance one row; each decision has two distinct short branch labels.
+Put the proposed graph through selective field review and the normal final
+hash-bound workflow approval; it is not an implicit side effect of approving
+the other answers.
+
+The generator embeds a locally rendered PNG in the draft and reopens it to
+check coordinates and pixels. Independent validation rechecks the approved
+target, graph and picture, then still applies preservation checks to every
+original drawing. Print fit and unrelated embedded-object internals are not
+certified by the diagram check.

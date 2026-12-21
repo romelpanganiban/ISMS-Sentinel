@@ -55,8 +55,12 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                 RunCase("approval-gate", proposals, 2);
 
                 RunFingerprintExclusions(args[0], projectRoot, template, mapping, output);
-                RunCase("large-text-source-fingerprint",
-                    TestLargeTextSource(args[0], template, mapping, output, testRoot), 2);
+                RunCase("oversized-eligible-text-blocks-workflow",
+                    TestLargeTextSource(args[0], template, mapping, output, testRoot), 1);
+                RunCase("representative-branches-reach-proposals",
+                    TestBranchCoverage(args[0], template, mapping, output, testRoot, false), 2);
+                RunCase("true-finding-cap-blocks-workflow",
+                    TestBranchCoverage(args[0], template, mapping, output, testRoot, true), 1);
                 RunCase("oversized-source-fails-closed",
                     TestOversizedSource(args[0], template, mapping, output, testRoot), 1);
                 RunCase("junction-not-followed",
@@ -130,7 +134,7 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                 RunCase("retry-limit", new ProcessResult { ExitCode = 1, Output = "Retry count: 0" }, 1);
                 RunCase("unchanged-target-template", new ProcessResult { ExitCode = 0, Output = "unchanged" }, 0);
 
-                Console.WriteLine("Tests passed: 21");
+                Console.WriteLine("Tests passed: 23");
                 return 0;
             }
             catch (Exception ex)
@@ -156,7 +160,7 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
             string templateHash = Sha(template);
             WriteHumanInputMapping(mapping, templateHash, "MANUAL_INPUT");
             File.WriteAllText(values,
-                "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"business-owner\",\"proposedValue\":\"Owner supplied\",\"dataType\":\"text\",\"evidenceIds\":[],\"sourceType\":\"human_input\",\"reviewStatus\":\"approved\"}]}",
+                "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"native-only\",\"proposedValue\":\"Not Applicable\",\"dataType\":\"text\",\"evidenceIds\":[],\"sourceType\":\"human_input\",\"reviewStatus\":\"approved\"}]}",
                 new UTF8Encoding(false));
             string selfApprovalOutput = Path.Combine(output, "human-input-self-approval");
             ProcessResult selfApprovalStart = Run(engine, "workflow-start", projectRoot, template,
@@ -169,7 +173,7 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
 
             WriteHumanInputMapping(mapping, templateHash, "SYSTEM_METADATA");
             File.WriteAllText(values,
-                "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"business-owner\",\"proposedValue\":\"Owner supplied\",\"dataType\":\"text\",\"evidenceIds\":[],\"sourceType\":\"human_input\",\"reviewStatus\":\"pending_review\"}]}",
+                "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"native-only\",\"proposedValue\":\"Not Applicable\",\"dataType\":\"text\",\"evidenceIds\":[],\"sourceType\":\"human_input\",\"reviewStatus\":\"pending_review\"}]}",
                 new UTF8Encoding(false));
             string misclassifiedOutput = Path.Combine(output, "human-input-misclassified");
             ProcessResult misclassifiedStart = Run(engine, "workflow-start", projectRoot, template,
@@ -192,7 +196,7 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
             string review = Path.Combine(testRoot, "human-input-review.json");
             File.WriteAllText(review,
                 "{\"schemaVersion\":1,\"runId\":\"" + Extract(File.ReadAllText(state), "runId", false)
-                + "\",\"reviewedFieldIds\":[\"business-owner\"],\"reviewStatus\":\"approved\",\"reviewIdentity\":\"Test reviewer\"}",
+                + "\",\"reviewedFieldIds\":[\"native-only\"],\"reviewStatus\":\"approved\",\"reviewIdentity\":\"Test reviewer\"}",
                 new UTF8Encoding(false));
             ProcessResult reviewed = Run(engine, "workflow-review-proposals", state, review);
             if (reviewed.ExitCode != 2)
@@ -201,16 +205,27 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                 Path.GetDirectoryName(state), "field-proposals.json"));
             if (!approvedValues.Contains("\"reviewStatus\":\"approved\""))
                 throw new InvalidOperationException("Batch review did not approve the selected human input.");
-            RunCase("human-input-batch-review-and-hash-bound-approval",
-                Run(engine, "workflow-resume", state, CreateApproval(state, testRoot)), 0);
+            ProcessResult result = Run(engine, "workflow-resume", state, CreateApproval(state, testRoot));
+            if (result.ExitCode != 2 || !result.Output.Contains("Status: NEEDS_REVIEW"))
+                throw new InvalidOperationException("Unknown applicability was not held for review: " + result.Output);
+            string generation = File.ReadAllText(Directory.GetFiles(Path.Combine(Path.GetDirectoryName(state), "draft"),
+                "generation-report-*.json")[0]);
+            string validation = File.ReadAllText(Path.Combine(Path.GetDirectoryName(state), "validation", "validation-report.json"));
+            if (!generation.Contains("\"populatedFieldIds\":[\"native-only\"]")
+                || !generation.Contains("\"fieldId\":\"file-validation\",\"sheet\":\"Draft\",\"reason\":\"required-value-not-proposed\"")
+                || !validation.Contains("\"readbackMatchFieldIds\":[\"native-only\"]"))
+                throw new InvalidOperationException("Confirmed N/A was not verified or unknown applicability was not explicitly pending.");
+            RunCase("confirmed-checklist-na-reviewed-and-unknown-pending", result, 2);
         }
 
         private static void WriteHumanInputMapping(string path, string templateHash, string classification)
         {
             File.WriteAllText(path,
                 "{\"schemaVersion\":1,\"templateSha256\":\"" + templateHash
-                + "\",\"fields\":[{\"id\":\"business-owner\",\"sheet\":\"Draft\",\"address\":\"A1\",\"label\":\"Business owner\",\"classification\":\""
-                + classification + "\",\"dataType\":\"text\",\"required\":true,\"evidenceSources\":[],\"populationMethod\":\"MANUAL\",\"requiresApproval\":true,\"reviewStatus\":\"approved\"}]}",
+                + "\",\"fields\":[{\"id\":\"native-only\",\"sheet\":\"Draft\",\"address\":\"A1\",\"label\":\"Native client control\",\"classification\":\""
+                + classification + "\",\"dataType\":\"text\",\"required\":true,\"evidenceSources\":[],\"populationMethod\":\"MANUAL\",\"requiresApproval\":true,\"reviewStatus\":\"approved\"},"
+                + "{\"id\":\"file-validation\",\"sheet\":\"Draft\",\"address\":\"A2\",\"label\":\"Imported file validation\",\"classification\":\"MANUAL_INPUT\","
+                + "\"dataType\":\"text\",\"required\":true,\"evidenceSources\":[],\"populationMethod\":\"MANUAL\",\"requiresApproval\":true,\"reviewStatus\":\"approved\"}]}",
                 new UTF8Encoding(false));
         }
 
@@ -230,6 +245,7 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                 workbook = workbooks.Add();
                 sheet = workbook.Worksheets.Item(1);
                 sheet.Name = "Draft";
+                sheet.Range("A1").EntireColumn.ColumnWidth = 36;
                 sheet.Range("A1").Value2 = "Original example";
                 workbook.SaveAs(path, 51);
             }
@@ -320,8 +336,28 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
             Directory.CreateDirectory(project);
             File.WriteAllText(Path.Combine(project, "Large.js"),
                 "const marker = '" + new string('x', 1024 * 1024 + 1) + "';", new UTF8Encoding(false));
-            return Run(engine, "workflow-start", project, template, mapping,
-                Path.Combine(output, "large-text"));
+            return CheckIncompleteAnalysis(Run(engine, "workflow-start", project, template, mapping,
+                Path.Combine(output, "large-text")));
+        }
+
+        private static ProcessResult TestBranchCoverage(string engine, string template, string mapping,
+            string output, string testRoot, bool exhaustCap)
+        {
+            string name = exhaustCap ? "true-cap" : "representative";
+            string project = Directory.CreateDirectory(Path.Combine(testRoot, name)).FullName;
+            var source = new StringBuilder();
+            for (int i = 0; i < 10001; i++)
+                source.AppendLine(exhaustCap ? "if (Validate()) { }" : "if (true) { }");
+            File.WriteAllText(Path.Combine(project, "Source.js"), source.ToString(), new UTF8Encoding(false));
+            ProcessResult result = Run(engine, "workflow-start", project, template, mapping, Path.Combine(output, name));
+            return exhaustCap ? CheckIncompleteAnalysis(result) : result;
+        }
+
+        private static ProcessResult CheckIncompleteAnalysis(ProcessResult result)
+        {
+            if (!result.Output.Contains("Stage: ANALYSIS_INCOMPLETE"))
+                throw new InvalidOperationException("Expected incomplete analysis: " + result.Output);
+            return result;
         }
 
         private static void RunFingerprintExclusions(string engine, string projectRoot,

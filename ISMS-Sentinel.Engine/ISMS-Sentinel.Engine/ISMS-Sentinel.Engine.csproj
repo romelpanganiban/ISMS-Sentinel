@@ -35,6 +35,8 @@
   <ItemGroup>
     <Reference Include="System" />
     <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.IO.Compression" />
     <Reference Include="System.Xml.Linq" />
     <Reference Include="System.Data.DataSetExtensions" />
     <Reference Include="Microsoft.CSharp" />
@@ -53,6 +55,8 @@
     <Compile Include="SystemEvidence.cs" />
     <Compile Include="TemplateMappingValidator.cs" />
     <Compile Include="ExcelTarget.cs" />
+    <Compile Include="ExcelFitInspector.cs" />
+    <Compile Include="WorkbookDiagram.cs" />
   </ItemGroup>
   <ItemGroup>
     <None Include="App.config" />

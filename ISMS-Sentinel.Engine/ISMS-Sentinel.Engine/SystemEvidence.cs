@@ -3,12 +3,31 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.RegularExpressions;
 using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 
 namespace ISMS_Sentinel.Engine
 {
     [DataContract]
     internal sealed class SystemEvidenceDocument
     {
+        internal const int MaximumFindings = 10000;
+        internal const int MaximumSkippedRecords = 1000;
+
+        // Each entry consumes one collection item plus its data members; reserve 128 items for the envelope and coverage.
+        private const int MaximumJsonItems = MaximumFindings * (1 + 9) + MaximumSkippedRecords * (1 + 2) + 128;
+
+        internal static DataContractJsonSerializer CreateSerializer()
+        {
+            return new DataContractJsonSerializer(typeof(SystemEvidenceDocument),
+                new DataContractJsonSerializerSettings { MaxItemsInObjectGraph = MaximumJsonItems });
+        }
+
+        internal static SystemEvidenceDocument Read(string path)
+        {
+            using (FileStream stream = File.OpenRead(path))
+                return (SystemEvidenceDocument)CreateSerializer().ReadObject(stream);
+        }
+
         [DataMember(Name = "schemaVersion", Order = 1)]
         public int SchemaVersion { get; set; }
 
@@ -92,6 +111,15 @@ namespace ISMS_Sentinel.Engine
 
         [DataMember(Name = "limitations", Order = 8)]
         public List<string> Limitations { get; set; }
+
+        [DataMember(Name = "standaloneConditionalBranchMatchesOmitted", Order = 9)]
+        public int StandaloneConditionalBranchMatchesOmitted { get; set; }
+
+        [DataMember(Name = "accessIncomplete", Order = 10)]
+        public bool AccessIncomplete { get; set; }
+
+        [DataMember(Name = "eligibleFileSizeLimitReached", Order = 11)]
+        public bool EligibleFileSizeLimitReached { get; set; }
     }
 
     internal static class SystemEvidenceValidation
@@ -322,12 +350,15 @@ namespace ISMS_Sentinel.Engine
         public static bool HasValidEvidenceSource(TemplateMappingField field, IsmsFieldValue value,
             SystemEvidenceDocument evidence)
         {
+            if (field != null && WorkbookDiagram.IsTarget(field) && IsHumanInput(value))
+                return false;
             if (IsHumanInput(value))
                 return IsValidHumanInput(field, value);
             if (!string.IsNullOrWhiteSpace(value == null ? null : value.SourceType)
                 && !string.Equals(value.SourceType, "system_evidence", StringComparison.OrdinalIgnoreCase))
                 return false;
-            return value != null && AreRelevant(field, value.EvidenceIds, evidence);
+            return value != null && AreRelevant(field, value.EvidenceIds, evidence)
+                && (!WorkbookDiagram.IsTarget(field) || WorkbookDiagram.HasValidGraph(field, value));
         }
 
         private static bool IsOneOf(string value, params string[] choices)

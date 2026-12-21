@@ -185,10 +185,13 @@ namespace ISMS_Sentinel.Engine
 
         public static string GetShapeGeometrySignature(Excel.Shape shape)
         {
+            Excel.Worksheet worksheet = null;
             Excel.Range topLeft = null;
             Excel.Range bottomRight = null;
             try
             {
+                worksheet = (Excel.Worksheet)shape.Parent;
+                ActivateWorksheet(worksheet);
                 topLeft = shape.TopLeftCell;
                 bottomRight = shape.BottomRightCell;
                 return shape.Name + "|" + Convert.ToInt32(shape.Type).ToString(CultureInfo.InvariantCulture)
@@ -205,12 +208,26 @@ namespace ISMS_Sentinel.Engine
             {
                 Release(bottomRight);
                 Release(topLeft);
+                Release(worksheet);
             }
+        }
+
+        public static void ActivateWorksheet(Excel.Worksheet worksheet)
+        {
+            Excel.Workbook workbook = null;
+            try
+            {
+                workbook = (Excel.Workbook)worksheet.Parent;
+                workbook.Activate();
+                worksheet.Activate();
+            }
+            finally { Release(workbook); }
         }
 
         public static string GetShapeStyleSignature(Excel.Shape shape)
         {
             dynamic textFrame = null;
+            dynamic textFrame2 = null;
             dynamic characters = null;
             dynamic font = null;
             dynamic fill = null;
@@ -220,6 +237,7 @@ namespace ISMS_Sentinel.Engine
             try
             {
                 textFrame = shape.TextFrame;
+                textFrame2 = shape.TextFrame2;
                 fill = shape.Fill;
                 fillColor = fill.ForeColor;
                 line = shape.Line;
@@ -229,6 +247,8 @@ namespace ISMS_Sentinel.Engine
                     .Append(Convert.ToString(textFrame.VerticalAlignment, CultureInfo.InvariantCulture)).Append('|')
                     .Append(Convert.ToString(textFrame.Orientation, CultureInfo.InvariantCulture)).Append('|')
                     .Append(Convert.ToString(textFrame.AutoSize, CultureInfo.InvariantCulture)).Append('|')
+                    .Append(Convert.ToString(textFrame2.AutoSize, CultureInfo.InvariantCulture)).Append('|')
+                    .Append(Convert.ToString(textFrame2.WordWrap, CultureInfo.InvariantCulture)).Append('|')
                     .Append(Convert.ToDouble(textFrame.MarginLeft).ToString("R", CultureInfo.InvariantCulture)).Append('|')
                     .Append(Convert.ToDouble(textFrame.MarginRight).ToString("R", CultureInfo.InvariantCulture)).Append('|')
                     .Append(Convert.ToDouble(textFrame.MarginTop).ToString("R", CultureInfo.InvariantCulture)).Append('|')
@@ -241,16 +261,13 @@ namespace ISMS_Sentinel.Engine
                     .Append(Convert.ToString(line.Weight, CultureInfo.InvariantCulture));
 
                 characters = textFrame.Characters(Type.Missing, Type.Missing);
-                if (!string.IsNullOrEmpty(Convert.ToString(characters.Text)))
-                {
-                    font = characters.Font;
-                    signature.Append('|').Append(Convert.ToString(font.Name, CultureInfo.InvariantCulture))
+                font = characters.Font;
+                signature.Append('|').Append(Convert.ToString(font.Name, CultureInfo.InvariantCulture))
                         .Append('|').Append(Convert.ToString(font.Size, CultureInfo.InvariantCulture))
                         .Append('|').Append(Convert.ToString(font.Bold, CultureInfo.InvariantCulture))
                         .Append('|').Append(Convert.ToString(font.Italic, CultureInfo.InvariantCulture))
                         .Append('|').Append(Convert.ToString(font.Underline, CultureInfo.InvariantCulture))
                         .Append('|').Append(Convert.ToString(font.Color, CultureInfo.InvariantCulture));
-                }
                 return signature.ToString();
             }
             finally
@@ -262,6 +279,7 @@ namespace ISMS_Sentinel.Engine
                 Release(fillColor);
                 Release(fill);
                 Release(textFrame);
+                Release(textFrame2);
             }
         }
 
@@ -269,6 +287,39 @@ namespace ISMS_Sentinel.Engine
         {
             return NormalizeAddress(range.get_Address(false, false,
                 Excel.XlReferenceStyle.xlA1, false, Type.Missing));
+        }
+
+        public static string GetCellStyleSignature(Excel.Range cell)
+        {
+            Excel.Worksheet worksheet = null;
+            Excel.Font font = null;
+            Excel.Range merge = null;
+            try
+            {
+                worksheet = (Excel.Worksheet)cell.Worksheet;
+                ActivateWorksheet(worksheet);
+                font = cell.Font;
+                merge = cell.MergeArea;
+                return string.Join("|", new[]
+                {
+                    Convert.ToString(font.Name, CultureInfo.InvariantCulture),
+                    Convert.ToString(font.Size, CultureInfo.InvariantCulture),
+                    Convert.ToString(font.Bold, CultureInfo.InvariantCulture),
+                    Convert.ToString(font.Italic, CultureInfo.InvariantCulture),
+                    Convert.ToString(font.Underline, CultureInfo.InvariantCulture),
+                    Convert.ToString(font.Color, CultureInfo.InvariantCulture),
+                    Convert.ToString(cell.WrapText, CultureInfo.InvariantCulture),
+                    Convert.ToString(cell.ShrinkToFit, CultureInfo.InvariantCulture),
+                    Convert.ToString(cell.Orientation, CultureInfo.InvariantCulture),
+                    Convert.ToString(cell.HorizontalAlignment, CultureInfo.InvariantCulture),
+                    Convert.ToString(cell.VerticalAlignment, CultureInfo.InvariantCulture),
+                    Convert.ToString(cell.IndentLevel, CultureInfo.InvariantCulture),
+                    GetAddress(merge),
+                    Convert.ToString(merge.Width, CultureInfo.InvariantCulture),
+                    Convert.ToString(merge.Height, CultureInfo.InvariantCulture)
+                });
+            }
+            finally { Release(merge); Release(font); Release(worksheet); }
         }
 
         public static string NormalizeAddress(string address)

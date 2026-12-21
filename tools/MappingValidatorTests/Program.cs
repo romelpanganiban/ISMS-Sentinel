@@ -98,6 +98,13 @@ namespace ISMS_Sentinel.MappingValidatorTests
 
                 RunCase("valid-mapping", enginePath, templatePath, testRoot, valid, true);
 
+                TestMapping distinctSheets = Clone(valid);
+                distinctSheets.Fields.Add(NewField("trailing-sheet", "Controls ", "A1", "MANUAL_INPUT", "MANUAL"));
+                RunCase("distinct-whitespace-sheet-identities", enginePath, templatePath, testRoot, distinctSheets, true);
+                TestMapping wrongWhitespace = Clone(distinctSheets);
+                wrongWhitespace.Fields[2].Sheet = "Controls  ";
+                RunCase("missing-whitespace-sheet-is-not-an-alias", enginePath, templatePath, testRoot, wrongWhitespace, false);
+
                 TestMapping supportedDrawings = Clone(valid);
                 supportedDrawings.Fields.Add(NewShapeField("title-box", "Controls", "Title Box",
                     17, null, "A3", "textBox", "MANUAL", "SYSTEM_METADATA", "approved"));
@@ -167,7 +174,7 @@ namespace ISMS_Sentinel.MappingValidatorTests
                 multipleCells.Fields[0].Address = "A1:B1";
                 RunCase("multi-cell-target", enginePath, templatePath, testRoot, multipleCells, false);
 
-                Console.WriteLine("Tests passed: 15");
+                Console.WriteLine("Tests passed: 17");
                 return 0;
             }
             catch (Exception ex)
@@ -197,6 +204,7 @@ namespace ISMS_Sentinel.MappingValidatorTests
             dynamic staticCell = null;
             dynamic mergedRange = null;
             dynamic protectedCell = null;
+            dynamic trailingSheet = null;
             dynamic titleAnchor = null;
             dynamic titleBox = null;
             dynamic nodeAnchor = null;
@@ -212,6 +220,10 @@ namespace ISMS_Sentinel.MappingValidatorTests
                 workbook = workbooks.Add();
                 controls = workbook.Worksheets.Item(1);
                 controls.Name = "Controls";
+                trailingSheet = workbook.Worksheets.Add();
+                trailingSheet.Name = "Controls ";
+                if ((string)trailingSheet.Name != "Controls ")
+                    throw new InvalidOperationException("Excel did not preserve the synthetic trailing-space sheet identity.");
                 formulaCell = controls.Range("B1");
                 formulaCell.Formula = "=1+1";
                 staticCell = controls.Range("C1");
@@ -236,6 +248,7 @@ namespace ISMS_Sentinel.MappingValidatorTests
             finally
             {
                 Release((object)protectedCell);
+                Release((object)trailingSheet);
                 Release((object)processNode);
                 Release((object)nodeAnchor);
                 Release((object)titleBox);

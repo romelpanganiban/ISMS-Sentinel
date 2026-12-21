@@ -8,8 +8,10 @@ agent: agent
 
 ## Objective
 
-Analyze the local SpecsViewer.xlsx and its XML inventory, then create a reusable
-template mapping for automated ISMS generation. Keep the mapping and report local.
+Analyze the exact approved local `templates/ISMS-Master.xlsx` and map it for
+automated ISMS generation. Use `references/SpecsViewer-Reference.xlsx` only as
+read-only structural and formatting guidance, never as the generation template
+or evidence. Keep the mapping and report local.
 
 ## Execution Rules
 
@@ -63,6 +65,7 @@ Classify each field as:
 - SYSTEM_METADATA
 - SYSTEM_ARCHITECTURE
 - SYSTEM_FEATURE
+- SYSTEM_PROCESS
 - DATABASE_INFORMATION
 - SECURITY_CONTROL
 - RISK_ASSESSMENT
@@ -91,6 +94,13 @@ from:
 
 Never infer compliance without verified evidence.
 
+For each Secure Coding Check List item, record the allowed answer values and
+what evidence would establish applicability. `Not Applicable` is allowed only
+when the template permits that value and relevant evidence or explicit
+field-specific human confirmation establishes non-applicability. Lack of
+evidence is not proof; leave unknown items unchanged and list the missing fact
+or question per field. Do not treat example answers as evidence or infer a pass.
+
 ## Phase 5: Generate Mapping
 
 Create `config/template_mapping.json` with `schemaVersion`, the SHA-256 hash of
@@ -101,10 +111,35 @@ mapped field include:
   (`true`, `false`, or `null` when unknown), `evidenceSources` (array),
   `populationMethod`, `requiresApproval`, and `reviewStatus`
 
-Use actual observed sheet names and addresses. Use a single-cell address for
-each writable field and the top-left address for merged cells. Keep uncertain
-fields as `UNKNOWN` with `reviewStatus: "pending_review"`; do not infer required
-status, approval, or compliance from example values.
+Bind the mapping to the SHA-256 of the approved master, not the reference or
+a stale inventory. Preserve exact worksheet names including trailing spaces,
+and stable unique field IDs. Use local single-cell addresses (merged-cell
+top-left anchors) for `targetType: "cell"`. Use `targetType: "textBox"` or
+`"flowchartNode"` with the exact `shapeName`, numeric `shapeType`, and top-left
+`anchorAddress`; flowchart nodes also require the exact numeric `autoShapeType`.
+Keep `address` empty for these shape targets. Reject duplicate target
+identities, not repeated labels. Groups, linked text, connectors, and other
+unsupported existing drawings are read-only; mark unsupported targets pending.
+
+On the Process Flow Chart worksheet, look for one adequately sized, empty
+region of at most 5,000 cells. Check for content, formulas, overlapping objects,
+and drawing protection. When safe, propose the exact uppercase local range
+using `targetType: "diagram"`, `populationMethod: "DIAGRAM_INSERT"`,
+`classification: "SYSTEM_PROCESS"`, `dataType: "text"`, and
+`requiresApproval: true`, without shape identity fields. It is an insertion,
+not a replacement. If no safe region exists, state why and keep it pending.
+Use the [insert-only graph format](../../docs/workflow.md#insert-only-process-diagrams)
+at proposal time: `fieldId`, `dataType: "text"`, `sourceType: "system_evidence"`,
+`reviewStatus: "pending_review"`, `evidenceIds`, and `proposedValue` (a JSON
+string). Cite relevant evidence on each node and edge from the proposal's
+`evidenceIds`. For `workflow-proposals` the document envelope is
+`{"schemaVersion":1,"draft":true,"values":[...]}`. Keep insufficiently
+supported graphs pending. Require human
+mapping approval, selective diagram proposal review and explicit final
+hash-bound approval. Never infer business flow from the template.
+
+Keep uncertain fields as `UNKNOWN` with `reviewStatus: "pending_review"`; do
+not infer required status, approval, or compliance from example values.
 
 Create `docs/template-analysis.md` with sanitized structural findings, counts,
 and unresolved questions. Do not copy workbook cell values, example data, or
@@ -117,6 +152,8 @@ Verify that:
 - Worksheet names exist.
 - Template hash matches the original workbook.
 - Cell addresses are valid single-cell targets and merged cells use anchors.
+- Drawing identities match the workbook and any insert-only diagram region is
+  safe and distinct from other approved writes.
 - Duplicate writable targets, formula targets, locked cells on protected
   worksheets, and static content declared writable are rejected.
 - Static content is preserved.

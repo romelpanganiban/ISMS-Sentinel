@@ -92,6 +92,39 @@ namespace ISMS_Sentinel.Engine
 
         [DataMember(Name = "sheetCoverage", Order = 10)]
         public List<IsmsSheetCoverage> SheetCoverage { get; set; }
+
+        [DataMember(Name = "fitChecks", Order = 11)]
+        public List<IsmsFitCheck> FitChecks { get; set; }
+
+        [DataMember(Name = "mappedFieldCount", Order = 12)]
+        public int MappedFieldCount { get; set; }
+
+        [DataMember(Name = "skippedFieldCount", Order = 13)]
+        public int SkippedFieldCount { get; set; }
+
+        [DataMember(Name = "readbackMatchFieldCount", Order = 14)]
+        public int ReadbackMatchFieldCount { get; set; }
+
+        [DataMember(Name = "readbackMatchFieldIds", Order = 15)]
+        public List<string> ReadbackMatchFieldIds { get; set; }
+
+        [DataMember(Name = "errorIssueCount", Order = 16)]
+        public int ErrorIssueCount { get; set; }
+
+        [DataMember(Name = "reviewIssueCount", Order = 17)]
+        public int ReviewIssueCount { get; set; }
+
+        [DataMember(Name = "errorFieldIds", Order = 18)]
+        public List<string> ErrorFieldIds { get; set; }
+
+        [DataMember(Name = "reviewFieldIds", Order = 19)]
+        public List<string> ReviewFieldIds { get; set; }
+
+        [DataMember(Name = "workbookErrorIssueCount", Order = 20)]
+        public int WorkbookErrorIssueCount { get; set; }
+
+        [DataMember(Name = "workbookReviewIssueCount", Order = 21)]
+        public int WorkbookReviewIssueCount { get; set; }
     }
 
     internal static class IsmsDocumentValidator
@@ -114,7 +147,7 @@ namespace ISMS_Sentinel.Engine
             ValidateInputFiles(template, mappingFile, evidenceFile, valuesFile, generated, reportFile, output);
 
             TemplateMapping mapping = ReadJson<TemplateMapping>(mappingFile);
-            SystemEvidenceDocument evidence = ReadJson<SystemEvidenceDocument>(evidenceFile);
+            SystemEvidenceDocument evidence = SystemEvidenceDocument.Read(evidenceFile);
             IsmsFieldValuesDocument values = ReadJson<IsmsFieldValuesDocument>(valuesFile);
             IsmsGenerationReportForValidation generationReport =
                 ReadJson<IsmsGenerationReportForValidation>(reportFile);
@@ -130,17 +163,24 @@ namespace ISMS_Sentinel.Engine
                 EvidenceReferenceCount = 0,
                 Issues = new List<IsmsValidationIssue>(),
                 PendingFieldReasons = new List<IsmsPendingFieldReason>(),
-                SheetCoverage = new List<IsmsSheetCoverage>()
+                SheetCoverage = new List<IsmsSheetCoverage>(),
+                FitChecks = new List<IsmsFitCheck>(),
+                ReadbackMatchFieldIds = new List<string>(),
+                ErrorFieldIds = new List<string>(),
+                ReviewFieldIds = new List<string>()
             };
 
             ValidateDocumentInputs(template, mapping, evidence, values, generationReport, report);
 
             Excel.Application app = null;
+            Excel.Application originalApp = null;
             Excel.Workbooks books = null;
+            Excel.Workbooks originalBooks = null;
             Excel.Workbook originalBook = null;
             Excel.Workbook generatedBook = null;
             Excel.Sheets originalSheets = null;
             Excel.Sheets generatedSheets = null;
+            ExcelFitInspector fitInspector = null;
             try
             {
                 app = new Excel.Application();
@@ -149,23 +189,35 @@ namespace ISMS_Sentinel.Engine
                 app.EnableEvents = false;
                 app.AutomationSecurity = Office.MsoAutomationSecurity.msoAutomationSecurityForceDisable;
                 books = app.Workbooks;
-                originalBook = books.Open(template, UpdateLinks: 0, ReadOnly: true);
+                // Excel can leak drawing-coordinate context between open workbooks.
+                originalApp = new Excel.Application();
+                originalApp.Visible = false;
+                originalApp.DisplayAlerts = false;
+                originalApp.EnableEvents = false;
+                originalApp.AutomationSecurity = Office.MsoAutomationSecurity.msoAutomationSecurityForceDisable;
+                originalBooks = originalApp.Workbooks;
+                originalBook = originalBooks.Open(template, UpdateLinks: 0, ReadOnly: true);
                 generatedBook = books.Open(generated, UpdateLinks: 0, ReadOnly: true);
                 originalSheets = originalBook.Worksheets;
                 generatedSheets = generatedBook.Worksheets;
+                fitInspector = new ExcelFitInspector(books);
 
                 ValidateWorkbookStructure(originalSheets, generatedSheets, report);
-                ValidateApprovedValues(originalSheets, generatedSheets, mapping, evidence, values, report);
+                ValidateApprovedValues(originalSheets, generatedSheets, mapping, evidence, values, report, fitInspector, generated);
+                fitInspector.Dispose();
+                fitInspector = null;
                 ValidatePreservation(originalSheets, generatedSheets, mapping, values, generationReport, report);
             }
             finally
             {
+                if (fitInspector != null) fitInspector.Dispose();
                 Release(generatedSheets);
                 Release(originalSheets);
                 CloseReadOnly(generatedBook);
                 CloseReadOnly(originalBook);
                 Release(generatedBook);
                 Release(originalBook);
+                Release(originalBooks);
                 Release(books);
                 if (app != null)
                 {
@@ -173,6 +225,11 @@ namespace ISMS_Sentinel.Engine
                     catch { }
                 }
                 Release(app);
+                if (originalApp != null)
+                {
+                    try { originalApp.Quit(); }
+                    finally { Release(originalApp); }
+                }
             }
 
             BuildCoverage(mapping, generationReport, report);
@@ -184,6 +241,10 @@ namespace ISMS_Sentinel.Engine
             Console.WriteLine("Valid fields: " + report.ValidFieldCount);
             Console.WriteLine("Invalid fields: " + report.InvalidFieldCount);
             Console.WriteLine("Pending fields: " + report.PendingFieldCount);
+            Console.WriteLine("Skipped fields: " + report.SkippedFieldCount);
+            Console.WriteLine("Readback-matched fields (independent of fit): " + report.ReadbackMatchFieldCount);
+            Console.WriteLine("Error issues: " + report.ErrorIssueCount);
+            Console.WriteLine("Review issues: " + report.ReviewIssueCount);
             Console.WriteLine("Evidence references: " + report.EvidenceReferenceCount);
             Console.WriteLine("Status: " + report.Status);
 
@@ -275,11 +336,12 @@ namespace ISMS_Sentinel.Engine
 
         private static void ValidateApprovedValues(Excel.Sheets original, Excel.Sheets generated,
             TemplateMapping mapping, SystemEvidenceDocument evidence, IsmsFieldValuesDocument values,
-            IsmsValidationReport report)
+            IsmsValidationReport report, ExcelFitInspector fitInspector, string generatedPath)
         {
             if (mapping == null || mapping.Fields == null || values == null || values.Values == null)
             {
-                report.InvalidFieldCount++;
+                AddIssue(report, "ERROR", "field-values", null, null,
+                    "Mapped values could not be validated because mapping fields or proposed values are missing.");
                 return;
             }
 
@@ -306,9 +368,10 @@ namespace ISMS_Sentinel.Engine
 
             foreach (TemplateMappingField field in mapping.Fields)
             {
-                if (field == null || string.IsNullOrWhiteSpace(field.Id))
+                if (field == null || string.IsNullOrWhiteSpace(field.Id) || string.IsNullOrWhiteSpace(field.Sheet))
                 {
-                    report.InvalidFieldCount++;
+                    AddIssue(report, "ERROR", "mapping", null, null,
+                        "A mapping entry has no field ID or worksheet identity.");
                     continue;
                 }
 
@@ -317,7 +380,6 @@ namespace ISMS_Sentinel.Engine
                 bool writable = IsWritable(field);
                 if (string.Equals(ExcelTarget.GetTargetType(field), "unsupportedShape", StringComparison.OrdinalIgnoreCase))
                 {
-                    report.PendingFieldCount++;
                     AddIssue(report, "NEEDS_REVIEW", "unsupported-target", field.Id, null,
                         "Drawing target is explicitly unsupported and remains pending.");
                     continue;
@@ -328,12 +390,10 @@ namespace ISMS_Sentinel.Engine
 
                 if (!writable)
                 {
-                    report.ValidFieldCount++;
                     continue;
                 }
                 if (pending)
                 {
-                    report.PendingFieldCount++;
                     AddIssue(report, "NEEDS_REVIEW", "pending", field.Id,
                         hasValue && value.EvidenceIds != null ? value.EvidenceIds : new List<string>(),
                         "Field is pending review or approval.");
@@ -343,13 +403,11 @@ namespace ISMS_Sentinel.Engine
                 {
                     if (field.Required == true)
                     {
-                        report.PendingFieldCount++;
                         AddIssue(report, "NEEDS_REVIEW", "required-missing", field.Id, null,
                             "Required field has no approved proposal; human input is required.");
                     }
                     else
                     {
-                        report.PendingFieldCount++;
                         AddIssue(report, "NEEDS_REVIEW", "missing", field.Id, null, "Optional field has no proposed value.");
                     }
                     continue;
@@ -368,21 +426,18 @@ namespace ISMS_Sentinel.Engine
                 }
                 if (missingEvidence.Count > 0)
                 {
-                    report.InvalidFieldCount++;
                     AddIssue(report, "ERROR", "evidence", field.Id, missingEvidence,
                         "Approved value references unknown or missing evidence.");
                     continue;
                 }
                 if (!SystemEvidenceValidation.HasValidEvidenceSource(field, value, evidence))
                 {
-                    report.InvalidFieldCount++;
                     AddIssue(report, "ERROR", "evidence-relevance", field.Id, value.EvidenceIds,
                         "Evidence or human-input provenance does not support the mapped field.");
                     continue;
                 }
                 if (!IsValidTypedValue(value.ProposedValue, value.DataType))
                 {
-                    report.InvalidFieldCount++;
                     AddIssue(report, "ERROR", "value-type", field.Id, value.EvidenceIds,
                         "Unsupported or invalid proposed value type.");
                     continue;
@@ -392,11 +447,24 @@ namespace ISMS_Sentinel.Engine
                         report.EvidenceReferenceCount++;
 
                 Excel.Worksheet worksheet = null;
+                Excel.Worksheet originalWorksheet = null;
                 Excel.Range target = null;
                 Excel.Shape shape = null;
+                Excel.Shape originalShape = null;
                 try
                 {
                     worksheet = (Excel.Worksheet)generated.get_Item(field.Sheet);
+                    if (WorkbookDiagram.IsTarget(field))
+                    {
+                        originalWorksheet = (Excel.Worksheet)original.get_Item(field.Sheet);
+                        WorkbookDiagram.CheckTarget(originalWorksheet, field);
+                        if (WorkbookDiagram.Matches(worksheet, field, value, generatedPath))
+                            report.ReadbackMatchFieldIds.Add(field.Id.Trim());
+                        else
+                            AddIssue(report, "ERROR", "diagram-readback", field.Id, value.EvidenceIds,
+                                "The approved diagram picture, graph, or placement does not match.");
+                        continue;
+                    }
                     string draftText;
                     if (ExcelTarget.IsCell(field))
                     {
@@ -409,34 +477,45 @@ namespace ISMS_Sentinel.Engine
                         string targetError;
                         if (!ExcelTarget.ValidateShape(worksheet, field, true, out targetError))
                         {
-                            report.InvalidFieldCount++;
                             AddIssue(report, "ERROR", "target", field.Id, value.EvidenceIds, targetError);
                             continue;
                         }
                         shape = ExcelTarget.FindShape(worksheet, field.ShapeName);
                         if (shape == null)
                             throw new InvalidOperationException("Mapped shape target is missing.");
+                        originalWorksheet = (Excel.Worksheet)original.get_Item(field.Sheet);
+                        originalShape = ExcelTarget.FindShape(originalWorksheet, field.ShapeName);
+                        if (originalShape == null)
+                            throw new InvalidOperationException("Original mapped shape target is missing.");
                         draftText = ExcelTarget.ReadShapeText(shape);
                     }
                     if (!string.Equals(draftText, value.ProposedValue, StringComparison.Ordinal))
                     {
-                        report.InvalidFieldCount++;
                         AddIssue(report, "ERROR", "value", field.Id, value.EvidenceIds,
                             "Generated value does not match the approved proposed value.");
                     }
                     else
                     {
-                        report.ValidFieldCount++;
+                        report.ReadbackMatchFieldIds.Add(field.Id.Trim());
+                        IsmsFitCheck fit = ExcelTarget.IsCell(field)
+                            ? fitInspector.CheckCell(field, target)
+                            : fitInspector.CheckShape(field, shape, originalShape);
+                        report.FitChecks.Add(fit);
+                        if (fit.Status != "VERIFIED")
+                            AddIssue(report, fit.Status == "FAILED" ? "ERROR" : "NEEDS_REVIEW",
+                                "content-fit", field.Id, value.EvidenceIds,
+                                field.Sheet + "!" + fit.Target + ": " + fit.Reason);
                     }
                 }
                 catch (Exception)
                 {
-                    report.InvalidFieldCount++;
                     AddIssue(report, "ERROR", "target", field.Id, value.EvidenceIds,
                         "Generated workbook target could not be validated.");
                 }
                 finally
                 {
+                    Release(originalShape);
+                    Release(originalWorksheet);
                     Release(shape);
                     Release(target);
                     Release(worksheet);
@@ -476,8 +555,8 @@ namespace ISMS_Sentinel.Engine
                             || !string.Equals(value.ReviewStatus, "approved", StringComparison.OrdinalIgnoreCase))
                             continue;
                         string key = ExcelTarget.IsCell(field)
-                            ? "cell|" + field.Sheet.Trim() + "!" + ExcelTarget.NormalizeAddress(field.Address)
-                            : ExcelTarget.GetIdentity(field, field.Sheet.Trim(), null);
+                            ? "cell|" + field.Sheet + "!" + ExcelTarget.NormalizeAddress(field.Address)
+                            : ExcelTarget.GetIdentity(field, field.Sheet, null);
                         writableTargets.Add(key);
                     }
 
@@ -515,8 +594,7 @@ namespace ISMS_Sentinel.Engine
                                 string address = originalCell.get_Address(false, false,
                                     Excel.XlReferenceStyle.xlA1, false, Type.Missing);
                                 string key = "cell|" + originalSheet.Name + "!" + address;
-                                if (writableTargets.Contains(key))
-                                    continue;
+                                bool writable = writableTargets.Contains(key);
 
                                 object originalValue = originalCell.Value2;
                                 object generatedValue = generatedCell.Value2;
@@ -527,10 +605,12 @@ namespace ISMS_Sentinel.Engine
                                 string originalStyle = Convert.ToString(originalCell.Style, CultureInfo.InvariantCulture);
                                 string generatedStyle = Convert.ToString(generatedCell.Style, CultureInfo.InvariantCulture);
 
-                                if (!Equals(originalValue, generatedValue)
-                                    || !Equals(originalFormula, generatedFormula)
+                                if ((!writable && (!Equals(originalValue, generatedValue)
+                                        || !Equals(originalFormula, generatedFormula)))
                                     || !string.Equals(originalFormat, generatedFormat, StringComparison.Ordinal)
                                     || !string.Equals(originalStyle, generatedStyle, StringComparison.Ordinal)
+                                    || (writable && !string.Equals(ExcelTarget.GetCellStyleSignature(originalCell),
+                                        ExcelTarget.GetCellStyleSignature(generatedCell), StringComparison.Ordinal))
                                     || Convert.ToBoolean(originalCell.Locked) != Convert.ToBoolean(generatedCell.Locked)
                                     || Convert.ToBoolean(originalCell.MergeCells) != Convert.ToBoolean(generatedCell.MergeCells))
                                 {
@@ -573,11 +653,13 @@ namespace ISMS_Sentinel.Engine
                     generatedSheet = (Excel.Worksheet)generated[i];
                     originalShapes = originalSheet.Shapes;
                     generatedShapes = generatedSheet.Shapes;
-                    if (originalShapes.Count != generatedShapes.Count)
+                    int approvedInsertions = mapping?.Fields?.FindAll(field => field != null
+                        && WorkbookDiagram.IsTarget(field) && field.Sheet == originalSheet.Name
+                        && field.Id != null && report.ReadbackMatchFieldIds.Contains(field.Id.Trim())).Count ?? 0;
+                    if (originalShapes.Count + approvedInsertions != generatedShapes.Count)
                     {
                         AddIssue(report, "ERROR", "drawing-preservation", null, null,
                             "Drawing count differs on " + originalSheet.Name + ".");
-                        continue;
                     }
 
                     for (int n = 1; n <= originalShapes.Count; n++)
@@ -595,23 +677,24 @@ namespace ISMS_Sentinel.Engine
                                 continue;
                             }
 
-                            if (!string.Equals(ExcelTarget.GetShapeGeometrySignature(originalShape),
-                                ExcelTarget.GetShapeGeometrySignature(generatedShape), StringComparison.Ordinal))
+                            string originalGeometry = ExcelTarget.GetShapeGeometrySignature(originalShape);
+                            string generatedGeometry = ExcelTarget.GetShapeGeometrySignature(generatedShape);
+                            string identity = originalSheet.Name + "!" + originalShape.Name;
+                            if (!string.Equals(originalGeometry, generatedGeometry, StringComparison.Ordinal))
                             {
                                 AddIssue(report, "ERROR", "drawing-preservation", null, null,
-                                    "Drawing identity or layout differs on " + originalSheet.Name + ".");
-                                continue;
+                                    "Drawing identity or layout differs at " + identity
+                                    + ". Original: " + originalGeometry + "; generated: " + generatedGeometry + ".");
                             }
 
                             if (IsTextShape(originalShape))
                             {
                                 string originalText = ExcelTarget.ReadShapeText(originalShape);
-                                if (originalText.Length > 0
-                                    && !string.Equals(ExcelTarget.GetShapeStyleSignature(originalShape),
+                                if (!string.Equals(ExcelTarget.GetShapeStyleSignature(originalShape),
                                         ExcelTarget.GetShapeStyleSignature(generatedShape), StringComparison.Ordinal))
                                 {
                                     AddIssue(report, "ERROR", "drawing-preservation", null, null,
-                                        "Drawing text layout or formatting differs on " + originalSheet.Name + ".");
+                                        "Drawing text layout or formatting differs at " + identity + ".");
                                 }
 
                                 string expectedText = originalText;
@@ -627,13 +710,14 @@ namespace ISMS_Sentinel.Engine
                                 if (!string.Equals(expectedText, ExcelTarget.ReadShapeText(generatedShape), StringComparison.Ordinal))
                                 {
                                     AddIssue(report, "ERROR", "drawing-preservation", null, null,
-                                        "Drawing text differs outside the approved replacement on " + originalSheet.Name + ".");
+                                        "Drawing text differs outside the approved replacement at " + identity + ".");
                                 }
                             }
                             else
                             {
                                 AddIssue(report, "NEEDS_REVIEW", "drawing-preservation", null, null,
-                                    "Embedded drawing internals could not be independently verified on " + originalSheet.Name + ".");
+                                    "Embedded drawing internals could not be independently verified at " + identity
+                                    + " (type " + Convert.ToInt32(originalShape.Type) + ").");
                             }
                         }
                         finally
@@ -678,6 +762,30 @@ namespace ISMS_Sentinel.Engine
         private static void BuildCoverage(TemplateMapping mapping,
             IsmsGenerationReportForValidation generationReport, IsmsValidationReport report)
         {
+            HashSet<string> readbackMatches = new HashSet<string>(
+                report.ReadbackMatchFieldIds, StringComparer.OrdinalIgnoreCase);
+            report.ReadbackMatchFieldIds = new List<string>(readbackMatches);
+            report.ReadbackMatchFieldCount = readbackMatches.Count;
+            HashSet<string> errorFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> reviewFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (IsmsValidationIssue issue in report.Issues)
+            {
+                bool workbookIssue = string.IsNullOrWhiteSpace(issue.FieldId);
+                if (issue.Severity == "ERROR")
+                {
+                    report.ErrorIssueCount++;
+                    if (workbookIssue) report.WorkbookErrorIssueCount++;
+                    else errorFields.Add(issue.FieldId.Trim());
+                }
+                else if (issue.Severity == "NEEDS_REVIEW")
+                {
+                    report.ReviewIssueCount++;
+                    if (workbookIssue) report.WorkbookReviewIssueCount++;
+                    else reviewFields.Add(issue.FieldId.Trim());
+                }
+            }
+            report.ErrorFieldIds.AddRange(errorFields);
+            report.ReviewFieldIds.AddRange(reviewFields);
             if (mapping == null || mapping.Fields == null)
                 return;
 
@@ -709,37 +817,53 @@ namespace ISMS_Sentinel.Engine
                     coverageBySheet.Add(field.Sheet, coverage);
                 }
                 coverage.MappedFieldCount++;
+                bool pending = false;
                 if (HasIssue(report, field.Id, "ERROR"))
                     coverage.InvalidFieldCount++;
-                else if (populated.Contains(field.Id.Trim()))
-                    coverage.PopulatedFieldCount++;
                 else if (HasIssue(report, field.Id, "NEEDS_REVIEW"))
                 {
                     coverage.PendingFieldCount++;
-                    if (!ContainsPendingReason(report, field.Id))
-                    {
-                        IsmsValidationIssue issue = FindPendingIssue(report, field.Id);
-                        report.PendingFieldReasons.Add(new IsmsPendingFieldReason
-                        {
-                            FieldId = field.Id,
-                            Sheet = field.Sheet,
-                            Reason = issue == null ? "Requires human review." : issue.Message
-                        });
-                    }
+                    pending = true;
                 }
+                else if (populated.Contains(field.Id.Trim()) && readbackMatches.Contains(field.Id.Trim()))
+                    coverage.PopulatedFieldCount++;
                 else if (skipped.Contains(field.Id.Trim()))
                     coverage.SkippedFieldCount++;
                 else
+                {
                     coverage.PendingFieldCount++;
+                    pending = true;
+                }
+                if (pending && !ContainsPendingReason(report, field.Id))
+                {
+                    IsmsValidationIssue issue = FindPendingIssue(report, field.Id);
+                    report.PendingFieldReasons.Add(new IsmsPendingFieldReason
+                    {
+                        FieldId = field.Id,
+                        Sheet = field.Sheet,
+                        Reason = issue == null
+                            ? "No independently verified population or reported skip outcome; requires human review."
+                            : issue.Message
+                    });
+                }
             }
             report.SheetCoverage.AddRange(coverageBySheet.Values);
+            foreach (IsmsSheetCoverage coverage in report.SheetCoverage)
+            {
+                report.MappedFieldCount += coverage.MappedFieldCount;
+                report.ValidFieldCount += coverage.PopulatedFieldCount;
+                report.InvalidFieldCount += coverage.InvalidFieldCount;
+                report.PendingFieldCount += coverage.PendingFieldCount;
+                report.SkippedFieldCount += coverage.SkippedFieldCount;
+            }
         }
 
         private static bool HasIssue(IsmsValidationReport report, string fieldId, string severity)
         {
             foreach (IsmsValidationIssue issue in report.Issues)
                 if (string.Equals(issue.Severity, severity, StringComparison.Ordinal)
-                    && string.Equals(issue.FieldId, fieldId, StringComparison.OrdinalIgnoreCase))
+                    && string.Equals(issue.FieldId == null ? null : issue.FieldId.Trim(),
+                        fieldId.Trim(), StringComparison.OrdinalIgnoreCase))
                     return true;
             return false;
         }
@@ -817,8 +941,8 @@ namespace ISMS_Sentinel.Engine
 
         private static void SetStatus(IsmsValidationReport report)
         {
-            bool invalid = false;
-            bool needsReview = false;
+            bool invalid = report.InvalidFieldCount > 0;
+            bool needsReview = report.PendingFieldCount > 0;
             foreach (IsmsValidationIssue issue in report.Issues)
             {
                 if (issue.Severity == "ERROR")
@@ -887,11 +1011,20 @@ namespace ISMS_Sentinel.Engine
             markdown.AppendLine("- Valid fields: " + report.ValidFieldCount);
             markdown.AppendLine("- Invalid fields: " + report.InvalidFieldCount);
             markdown.AppendLine("- Pending fields: " + report.PendingFieldCount);
+            markdown.AppendLine("- Skipped fields: " + report.SkippedFieldCount);
+            markdown.AppendLine("- Mapped fields: " + report.MappedFieldCount);
+            markdown.AppendLine("- Readback-matched fields (independent of fit): " + report.ReadbackMatchFieldCount);
+            markdown.AppendLine("- Error issues: " + report.ErrorIssueCount
+                + "; distinct affected field IDs: " + report.ErrorFieldIds.Count
+                + "; workbook-level issues: " + report.WorkbookErrorIssueCount);
+            markdown.AppendLine("- Review issues: " + report.ReviewIssueCount
+                + "; distinct affected field IDs: " + report.ReviewFieldIds.Count
+                + "; workbook-level issues: " + report.WorkbookReviewIssueCount);
             markdown.AppendLine("- Evidence references: " + report.EvidenceReferenceCount);
             markdown.AppendLine();
             markdown.AppendLine("## Worksheet coverage");
             markdown.AppendLine();
-            markdown.AppendLine("| Worksheet | Mapped | Populated | Skipped | Pending | Invalid |");
+            markdown.AppendLine("| Worksheet | Mapped | Verified populated | Skipped | Pending | Invalid |");
             markdown.AppendLine("|---|---:|---:|---:|---:|---:|");
             foreach (IsmsSheetCoverage sheet in report.SheetCoverage)
                 markdown.AppendLine("| " + sheet.Sheet + " | " + sheet.MappedFieldCount
