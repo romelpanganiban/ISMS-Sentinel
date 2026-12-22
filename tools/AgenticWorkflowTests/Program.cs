@@ -97,6 +97,7 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                 }
 
                 RunHumanInputWorkflow(args[0], testRoot, projectRoot, template, output);
+                RunObservedInputRemarks(args[0], testRoot, template, output);
 
                 ProcessResult stale = Run(args[0], "workflow-start", projectRoot, template, mapping, Path.Combine(output, "stale"));
                 if (stale.ExitCode == 2)
@@ -149,6 +150,49 @@ namespace ISMS_Sentinel.AgenticWorkflowTests
                     Directory.Delete(junction);
                 if (Directory.Exists(testRoot)) Directory.Delete(testRoot, true);
                 if (Directory.Exists(output)) Directory.Delete(output, true);
+            }
+        }
+
+        private static void RunObservedInputRemarks(string engine, string testRoot, string template, string output)
+        {
+            string project = Path.Combine(testRoot, "remarks-project");
+            Directory.CreateDirectory(project);
+            File.WriteAllText(Path.Combine(project, "Demo.cs"),
+                "class Demo {\n void Submit() { if (!ModelState.IsValid) return; }\n}", Encoding.UTF8);
+            string mapping = Path.Combine(testRoot, "remarks-mapping.json");
+            File.WriteAllText(mapping, "{\"schemaVersion\":1,\"templateSha256\":\"" + Sha(template)
+                + "\",\"fields\":[{\"id\":\"remarks\",\"sheet\":\"Draft\",\"address\":\"A1\","
+                + "\"label\":\"Input-validation remarks\",\"classification\":\"OBSERVED_INPUT_VALIDATION\","
+                + "\"dataType\":\"text\",\"required\":false,\"evidenceSources\":[],\"populationMethod\":\"SYSTEM_EVIDENCE\","
+                + "\"requiresApproval\":true,\"reviewStatus\":\"approved\"}]}",
+                new UTF8Encoding(false));
+            string values = Path.Combine(testRoot, "remarks-values.json");
+
+            foreach (bool relevant in new[] { true, false })
+            {
+                string runOutput = Path.Combine(output, relevant ? "observed-remarks" : "unrelated-remarks");
+                ProcessResult start = Run(engine, "workflow-start", project, template, mapping, runOutput);
+                if (start.ExitCode != 2)
+                    throw new InvalidOperationException("Input remarks fixture did not start: " + start.Output);
+                string state = FindState(runOutput);
+                string evidence = File.ReadAllText(Path.Combine(
+                    Path.GetDirectoryName(state), "system-evidence", "system-evidence.json"));
+                string findingType = relevant ? "input_validation_indicator" : "conditional_branch";
+                Match finding = Regex.Match(evidence,
+                    "\"evidenceId\":\"(EV-[0-9]+)\"[^{}]*\"findingType\":\"" + findingType + "\"");
+                if (!finding.Success)
+                    throw new InvalidOperationException("Missing fixture finding: " + findingType);
+                File.WriteAllText(values,
+                    "{\"schemaVersion\":1,\"draft\":true,\"values\":[{\"fieldId\":\"remarks\","
+                    + "\"proposedValue\":\"Submit checks ModelState.IsValid; effectiveness was not verified.\","
+                    + "\"dataType\":\"text\",\"evidenceIds\":[\"" + finding.Groups[1].Value
+                    + "\"],\"sourceType\":\"system_evidence\",\"reviewStatus\":\"pending_review\"}]}",
+                    new UTF8Encoding(false));
+                ProcessResult result = Run(engine, "workflow-proposals", state, values);
+                if (!result.Output.Contains(relevant ? "WAITING_APPROVAL" : "EVIDENCE_INVALID"))
+                    throw new InvalidOperationException("Unexpected remarks proposal outcome: " + result.Output);
+                RunCase(relevant ? "observed-input-check-supports-remarks" : "generic-branch-does-not-support-remarks",
+                    result, relevant ? 2 : 1);
             }
         }
 

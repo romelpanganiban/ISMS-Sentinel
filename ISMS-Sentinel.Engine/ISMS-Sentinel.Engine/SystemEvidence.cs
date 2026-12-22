@@ -304,6 +304,10 @@ namespace ISMS_Sentinel.Engine
                 return IsOneOf(type, "api_route_indicator", "controller_definition", "service_definition",
                     "conditional_branch", "input_validation_indicator", "error_handling_indicator");
 
+            if (string.Equals(classification, "OBSERVED_INPUT_VALIDATION", StringComparison.OrdinalIgnoreCase))
+                return string.Equals(finding.Status, "observed", StringComparison.OrdinalIgnoreCase)
+                    && IsOneOf(type, "input_validation_indicator");
+
             return false;
         }
 
